@@ -1,0 +1,142 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidAnalystId(id) {
+      return isValidId(id) && id in ['isaque', 'guilherme', 'vinicius', 'davi'];
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 128
+        && email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() == 'medeirosisaque765@gmail.com';
+    }
+
+    function isTeamMember() {
+      return isAdmin() || (
+        isSignedIn()
+        && request.auth.token.email != null
+        && exists(/databases/$(database)/documents/allowedUsers/$(request.auth.token.email.lower()))
+      );
+    }
+
+    function expectedAnalystName(analystId) {
+      return analystId == 'isaque' ? 'Isaque'
+        : analystId == 'guilherme' ? 'Guilherme'
+        : analystId == 'vinicius' ? 'Vinicius'
+        : analystId == 'davi' ? 'Davi'
+        : '';
+    }
+
+    // --- Validation Blueprints ---
+    function isValidAnalystSlot(data, analystId) {
+      return data.keys().hasAll(['analystName', 'rawRow', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['analystName', 'rawRow', 'updatedByUid', 'updatedAt'])
+        && data.analystName is string
+        && data.analystName.size() >= 1
+        && data.analystName.size() <= 50
+        && data.analystName in ['Isaque', 'Guilherme', 'Vinicius', 'Davi']
+        && data.analystName == expectedAnalystName(analystId)
+        && data.rawRow is string
+        && data.rawRow.size() >= 0
+        && data.rawRow.size() <= 4000
+        && data.updatedByUid is string
+        && data.updatedByUid.size() >= 1
+        && data.updatedByUid.size() <= 128
+        && data.updatedByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAllowedUser(data, emailKey) {
+      return data.keys().hasAll(['email', 'name', 'addedByUid', 'createdAt'])
+        && data.keys().hasOnly(['email', 'name', 'addedByUid', 'createdAt'])
+        && isValidEmail(data.email)
+        && data.email == emailKey
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 60
+        && data.addedByUid is string
+        && data.addedByUid.size() >= 1
+        && data.addedByUid.size() <= 128
+        && data.addedByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection: /analysts/{analystId} ---
+    match /analysts/{analystId} {
+      allow get: if isSignedIn() && isValidAnalystId(analystId) && isTeamMember();
+      allow list: if isSignedIn() && isTeamMember();
+
+      allow create: if isSignedIn()
+        && isValidAnalystId(analystId)
+        && isValidAnalystSlot(incoming(), analystId)
+        && isTeamMember();
+
+      allow update: if isSignedIn()
+        && isValidAnalystId(analystId)
+        && isValidAnalystSlot(incoming(), analystId)
+        && isTeamMember()
+        && incoming().analystName == existing().analystName
+        && incoming().diff(existing()).affectedKeys().hasOnly(['rawRow', 'updatedByUid', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidAnalystId(analystId);
+    }
+
+    // --- Collection: /allowedUsers/{emailKey} ---
+    match /allowedUsers/{emailKey} {
+      allow get: if isSignedIn()
+        && isValidEmail(emailKey)
+        && (isAdmin() || (request.auth.token.email != null && request.auth.token.email.lower() == emailKey));
+
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidEmail(emailKey)
+        && isValidAllowedUser(incoming(), emailKey)
+        && incoming().addedByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidEmail(emailKey)
+        && isValidAllowedUser(incoming(), emailKey)
+        && incoming().email == existing().email
+        && incoming().addedByUid == existing().addedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name']);
+
+      allow delete: if isAdmin() && isValidEmail(emailKey);
+    }
+  }
+}

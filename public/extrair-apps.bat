@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul 2>&1
-title BatHopedar - Extrair Todos os Programas e Startup
+title BATFASTDB4 - Extrair Todos os Programas e Startup
 
 set "BAT_SELF=%~f0"
 set "TMP_PS1=%TEMP%\extrair_apps_%RANDOM%_%RANDOM%.ps1"
@@ -26,7 +26,7 @@ exit /b %EXIT_CODE%
 
 :: __PS1_EXTRACTOR_START__
 # ==============================================================================
-# BatHopedar - Extrator Completo de Inventario (Cloud vs Normal)
+# BATFASTDB4 - Extrator Completo de Inventario (Cloud vs Normal)
 # Compativel com Windows PowerShell 5.1 | Somente leitura | Salva .txt no Desktop
 # ==============================================================================
 
@@ -101,7 +101,7 @@ function Get-StartupApprovedMap {
 
 try { Clear-Host } catch {}
 Write-Host '========================================================================' -ForegroundColor Cyan
-Write-Host '   BATHOPEDAR - COLETOR COMPLETO DE PROGRAMAS E STARTUP' -ForegroundColor Cyan
+Write-Host '   BATFASTDB4 - COLETOR COMPLETO DE PROGRAMAS E STARTUP' -ForegroundColor Cyan
 Write-Host '========================================================================' -ForegroundColor Cyan
 Write-Host '  Coletando dados do sistema, Win32, AppX, Startup e servicos...' -ForegroundColor DarkGray
 
@@ -309,7 +309,7 @@ $thirdPartyServices = @($servicesList | Sort-Object -Property DisplayName)
 
 # MONTAGEM DO RELATORIO LIMPO
 Add-Line '========================================================================'
-Add-Line '   BATHOPEDAR - INVENTARIO COMPLETO PARA COMPARACAO (CLOUD vs NORMAL)'
+Add-Line '   BATFASTDB4 - INVENTARIO COMPLETO PARA COMPARACAO (CLOUD vs NORMAL)'
 Add-Line '========================================================================'
 
 Add-Section '1. IDENTIFICACAO DA MAQUINA E SISTEMA'
@@ -372,7 +372,7 @@ if ($thirdPartyServices.Count -eq 0) {
 
 Add-Line ''
 Add-Line '========================================================================'
-Add-Line '  FIM DO INVENTARIO - BatHopedar'
+Add-Line '  FIM DO INVENTARIO - BATFASTDB4'
 Add-Line '========================================================================'
 
 # SALVA AUTOMATICAMENTE NO DESKTOP

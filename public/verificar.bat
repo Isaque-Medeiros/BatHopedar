@@ -1,10 +1,10 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul 2>&1
-title BatHopedar - Verificador Cloud (25H2) vs Normal (26H2)
+title BATFASTDB4 - Verificador Cloud (25H2) vs Normal (26H2)
 
 set "BAT_SELF=%~f0"
-set "TMP_PS1=%TEMP%\verificador_bathopedar_%RANDOM%_%RANDOM%.ps1"
+set "TMP_PS1=%TEMP%\verificador_batfastdb4_%RANDOM%_%RANDOM%.ps1"
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$c=[IO.File]::ReadAllText($env:BAT_SELF,[Text.UTF8Encoding]::new($false)); $m='::' + ' __PS1_PAYLOAD_START__'; $i=$c.LastIndexOf($m); if($i -lt 0){Write-Error 'Marcador interno nao encontrado.'; exit 1}; $s=$c.Substring($i+$m.Length); [IO.File]::WriteAllText($env:TMP_PS1,$s,[Text.UTF8Encoding]::new($true))"
 
@@ -24,7 +24,7 @@ exit /b %EXIT_CODE%
 
 :: __PS1_PAYLOAD_START__
 # ==============================================================================
-# BatHopedar - Verificador de Maquina Windows (Cloud 25H2 vs Normal 26H2)
+# BATFASTDB4 - Verificador de Maquina Windows (Cloud 25H2 vs Normal 26H2)
 # Customizado com base no inventario real TOTVS (Cloud vs Normal)
 # Compativel com Windows PowerShell 5.1 | Somente leitura | Sem alteracoes no SO
 # ==============================================================================
@@ -191,7 +191,7 @@ function Write-FlagLine {
 
 try { Clear-Host } catch {}
 Write-Host ''
-Write-Host '  BatHopedar - Analisando maquina (Cloud 25H2 vs Normal 26H2)...' -ForegroundColor Cyan
+Write-Host '  BATFASTDB4 - Analisando maquina (Cloud 25H2 vs Normal 26H2)...' -ForegroundColor Cyan
 Write-Host '  Aguarde alguns segundos...' -ForegroundColor DarkGray
 
 # 1. IDENTIDADE E PRIVILEGIOS
@@ -642,7 +642,7 @@ if ($normalHitsTotal -gt 0 -and $cloudHitsTotal -gt 0) {
 
 # 11. MONTA O RELATORIO COMPLETO EM MEMORIA (PARA [L] VER LOG E [S] SALVAR .TXT)
 Add-ReportLine '========================================================================'
-Add-ReportLine '   BATHOPEDAR - RESULTADO COMPLETO DA VERIFICACAO (REFRESH TOTVS)'
+Add-ReportLine '   BATFASTDB4 - RESULTADO COMPLETO DA VERIFICACAO (REFRESH TOTVS)'
 Add-ReportLine '========================================================================'
 Add-ReportLine ''
 Add-ReportLine '+----------------------------------------------------------------------+'
@@ -736,7 +736,7 @@ foreach ($app in $installedApps) {
 
 Add-ReportLine ''
 Add-ReportLine '========================================================================'
-Add-ReportLine '  FIM DO RELATORIO - BatHopedar'
+Add-ReportLine '  FIM DO RELATORIO - BATFASTDB4'
 Add-ReportLine '========================================================================'
 
 # 12. FUNCAO DO RESUMO COMPACTO (CABE 100% NA TELA SEM ROLAR)
@@ -744,7 +744,7 @@ function Show-CompactResult {
     param([string]$StatusMessage = '')
     try { Clear-Host } catch {}
     Write-Host '========================================================================' -ForegroundColor Cyan
-    Write-Host '   BATHOPEDAR - RESULTADO DA VERIFICACAO (REFRESH TOTVS)' -ForegroundColor Cyan
+    Write-Host '   BATFASTDB4 - RESULTADO DA VERIFICACAO (REFRESH TOTVS)' -ForegroundColor Cyan
     Write-Host '========================================================================' -ForegroundColor Cyan
     Write-Host ''
     Write-Host '+----------------------------------------------------------------------+' -ForegroundColor $verdictColor

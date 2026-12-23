@@ -19,6 +19,18 @@
     {
       "source": "/coletar",
       "destination": "/extrair-apps.bat"
+    },
+    {
+      "source": "/config",
+      "destination": "/configurar-maquina.bat"
+    },
+    {
+      "source": "/setup",
+      "destination": "/configurar-maquina.bat"
+    },
+    {
+      "source": "/auto",
+      "destination": "/configurar-maquina.bat"
     }
   ],
   "headers": [
@@ -53,6 +65,27 @@
         {
           "key": "Content-Disposition",
           "value": "attachment; filename=\"extrair-apps.bat\""
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        }
+      ]
+    },
+    {
+      "source": "/(configurar-maquina\\.bat|config|setup|auto)",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/octet-stream"
+        },
+        {
+          "key": "Content-Disposition",
+          "value": "attachment; filename=\"configurar-maquina.bat\""
         },
         {
           "key": "Cache-Control",

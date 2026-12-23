@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download } from 'lucide-react';
+import ErrorBoundary from './components/ErrorBoundary';
+import AnalystBoard from './components/AnalystBoard';
 
 interface ScriptItem {
-  id: 'verificar' | 'extrair';
+  id: 'verificar' | 'extrair' | 'configurar';
   title: string;
   fileName: string;
   href: string;
@@ -32,6 +34,16 @@ const SCRIPTS: ScriptItem[] = [
       'Coleta programas Win32, apps Microsoft Store (AppX), inicialização e serviços de terceiros e salva automaticamente um .txt no Desktop.',
     buttonClass: 'bg-slate-900 hover:bg-slate-800 text-white',
   },
+  {
+    id: 'configurar',
+    title: 'Configuração automatizada',
+    fileName: 'configurar-maquina.bat',
+    href: '/configurar-maquina.bat',
+    shortPath: '/config',
+    description:
+      'Cola a linha da planilha e instala BeyondTrust, Office 2013, Visio/Project (opcionais), CloudPrinter e Chrome padrão com retry automático e login único na rede.',
+    buttonClass: 'bg-emerald-700 hover:bg-emerald-800 text-white',
+  },
 ];
 
 export default function App() {
@@ -58,17 +70,17 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col items-center justify-center px-4 py-10">
-      <div className="w-full max-w-4xl space-y-6">
+      <div className="w-full max-w-6xl space-y-6">
         <header className="text-center space-y-2">
           <h1 className="text-3xl font-bold tracking-tight text-slate-900">
-            BatHopedar
+            BATFASTDB4
           </h1>
-          <p className="text-sm sm:text-base text-slate-600 max-w-xl mx-auto">
-            Baixe ou execute diretamente via <span className="font-mono text-slate-800">Win + R</span> os scripts para conferir máquinas Windows Cloud (25H2) e Normal (26H2).
+          <p className="text-sm sm:text-base text-slate-600 max-w-2xl mx-auto">
+            Baixe ou execute diretamente via <span className="font-mono text-slate-800">Win + R</span> os scripts de conferência e configuração automatizada para máquinas Windows Cloud (25H2) e Normal (26H2).
           </p>
         </header>
 
-        <main className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+        <main className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
           {SCRIPTS.map((script) => {
             const shortUrl = `${origin}${script.shortPath}`;
             const command = `cmd /c curl -fsSL ${shortUrl} -o "%TEMP%\\${script.fileName}" && "%TEMP%\\${script.fileName}"`;
@@ -148,7 +160,11 @@ export default function App() {
           })}
         </main>
 
-        <footer className="text-center text-xs text-slate-500 leading-relaxed">
+        <ErrorBoundary>
+          <AnalystBoard />
+        </ErrorBoundary>
+
+        <footer className="text-center text-xs text-slate-500 leading-relaxed pt-2">
           Arquivos somente leitura (não alteram configurações do Windows). Se aparecer alerta do SmartScreen ao baixar, clique em <strong>Mais informações → Executar assim mesmo</strong>.
         </footer>
       </div>

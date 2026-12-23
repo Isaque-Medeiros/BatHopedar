@@ -1,0 +1,78 @@
+{
+  "entities": {
+    "AnalystSlot": {
+      "title": "AnalystSlot",
+      "description": "Shared clipboard slot holding a raw TSV spreadsheet row for one of the four refresh analysts (Isaque, Guilherme, Vinicius, Davi).",
+      "type": "object",
+      "properties": {
+        "analystName": {
+          "type": "string",
+          "description": "Display name of the analyst owning this slot.",
+          "enum": ["Isaque", "Guilherme", "Vinicius", "Davi"]
+        },
+        "rawRow": {
+          "type": "string",
+          "description": "Raw spreadsheet row preserving exact TAB delimiters and original formatting.",
+          "minLength": 0,
+          "maxLength": 4000
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the last user who saved this slot.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last save."
+        }
+      },
+      "required": ["analystName", "rawRow", "updatedByUid", "updatedAt"]
+    },
+    "AllowedUser": {
+      "title": "AllowedUser",
+      "description": "Google account email authorized by the admin to read and update analyst slots.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Lowercase authorized email address.",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Short display label for the team member.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "addedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin who added this entry.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when access was granted."
+        }
+      },
+      "required": ["email", "name", "addedByUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/analysts/{analystId}": {
+      "schema": { "$ref": "#/entities/AnalystSlot" },
+      "description": "Fixed set of 4 shared clipboard documents (isaque, guilherme, vinicius, davi) synced in real time for authorized team members."
+    },
+    "/allowedUsers/{emailKey}": {
+      "schema": { "$ref": "#/entities/AllowedUser" },
+      "description": "Admin-managed allowlist of verified Google emails permitted to access /analysts."
+    }
+  }
+}
