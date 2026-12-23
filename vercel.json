@@ -1,0 +1,39 @@
+{
+  "rewrites": [
+    {
+      "source": "/bat",
+      "destination": "/verificar.bat"
+    },
+    {
+      "source": "/download",
+      "destination": "/verificar.bat"
+    },
+    {
+      "source": "/verificar",
+      "destination": "/verificar.bat"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(verificar\\.bat|bat|download|verificar)",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/octet-stream"
+        },
+        {
+          "key": "Content-Disposition",
+          "value": "attachment; filename=\"verificar-maquina.bat\""
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        }
+      ]
+    }
+  ]
+}
