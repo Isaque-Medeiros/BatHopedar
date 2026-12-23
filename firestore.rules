@@ -96,8 +96,9 @@ service cloud.firestore {
 
     // --- Collection: /analysts/{analystId} ---
     match /analysts/{analystId} {
-      allow get: if isSignedIn() && isValidAnalystId(analystId) && isTeamMember();
-      allow list: if isSignedIn() && isTeamMember();
+      // Leitura liberada para consulta rápida em máquinas zeradas; escrita restrita à equipe autorizada
+      allow get: if isValidAnalystId(analystId);
+      allow list: if resource.data.analystName in ['Isaque', 'Guilherme', 'Vinicius', 'Davi'];
 
       allow create: if isSignedIn()
         && isValidAnalystId(analystId)

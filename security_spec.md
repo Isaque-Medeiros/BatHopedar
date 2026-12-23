@@ -9,7 +9,8 @@
    - `updatedByUid` must always equal `request.auth.uid`.
    - `updatedAt` must always equal `request.time` (server timestamp).
    - No extra/shadow fields permitted.
-   - Only verified admin (`medeirosisaque765@gmail.com`) or verified users listed in `/allowedUsers/{email}` may read or write.
+   - Only verified admin (`medeirosisaque765@gmail.com`) or verified users listed in `/allowedUsers/{email}` may **create or update**; only admin may **delete**.
+   - `get` and `list` on the 4 fixed slots are readable without login so fresh client notebooks can copy lines quickly; `/allowedUsers` remains strictly private.
 
 2. **Allowed Users (`/allowedUsers/{emailKey}`)**:
    - `emailKey` must be a lowercase valid email matching `data.email`.
