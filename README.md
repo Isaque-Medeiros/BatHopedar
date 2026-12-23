@@ -1,61 +1,28 @@
-# BatHopedar — Verificador de Máquinas (Cloud 25H2 vs Normal 26H2)
+# BatHopedar
 
-Portal web simples (pronto para deploy no **Vercel** via GitHub) para hospedar e distribuir o script `.bat` de conferência de máquinas Windows no procedimento de refresh da TOTVS.
+Página simples (pronta para deploy no **Vercel** via GitHub) com dois scripts `.bat` para conferência de máquinas Windows **Cloud (25H2)** e **Normal (26H2)**.
 
-## O que o `.bat` verifica
+## Arquivos disponíveis
 
-- **Identificação da máquina**: hostname, número de série (BIOS), fabricante/modelo, usuário, vínculo (Domínio / Entra ID / Workgroup) e se está executando como Administrador.
-- **Versão do Windows (corrigida para Windows 11)**: lê `DisplayVersion`, build completa (`CurrentBuild.UBR`), `BuildLabEx` e data de instalação do SO.
-- **Detecção de atualização 25H2 → 26H2 pelo Windows Update**:
-  1. Chaves `Source OS` no registro (`HKLM\SYSTEM\Setup\Source OS*`).
-  2. Pacotes **CBS Enablement Package (eKB)** comparando a data de instalação com a data base do Windows (sem falso positivo quando vem pré-integrado na ISO).
-  3. **Histórico do Windows Update** via COM (`Microsoft.Update.Session`, funciona sem Admin).
-  4. **Políticas de versão alvo** (Intune / GPO `TargetReleaseVersionInfo`).
-  5. **Artefatos de upgrade** no disco (`C:\Windows.old`, `$WINDOWS.~BT`, `Panther\setupact.log`).
-- **Aplicativos de inicialização (Startup)** com status real (`ATIVO` / `DESATIVADO` lendo `StartupApproved`) das chaves `Run`, `RunOnce`, `Run32` e pastas Startup.
-- **Programas instalados** (Win32 x64, x86, usuário + pacotes AppX relevantes como Windows 365, Remote Desktop, Company Portal, Teams, Citrix, VPNs e ferramentas corporativas).
-- **Exportação opcional** do relatório completo em `.txt` no Desktop para comparação.
+- **`verificar-maquina.bat`** (`/bat`, `/download`, `/verificar`, `/verificar.bat`) — Verifica se a máquina é Cloud (25H2), Cloud atualizada para 26H2 pelo Windows Update ou Normal (26H2 nativa), listando programas instalados e itens de inicialização.
+- **`extrair-apps.bat`** (`/extrair`, `/coletar`, `/extrair-apps.bat`) — Extrai programas Win32, apps Microsoft Store (AppX), itens de inicialização e serviços de terceiros, salvando automaticamente um `.txt` no Desktop.
 
-## URLs simplificadas no Vercel
+## Execução rápida (Win + R)
 
-Depois de importar este repositório no Vercel, o `vercel.json` libera automaticamente:
-
-- `/` — Portal web com download, comando `Win + R`, comparador de relatórios `.txt` e configurador de apps exclusivos.
-- `/bat` — Download direto do `verificar-maquina.bat` (sem cache).
-- `/download` — Atalho alternativo para o mesmo `.bat`.
-- `/verificar` — Atalho alternativo para o mesmo `.bat`.
-- `/verificar.bat` — Arquivo estático direto com `Content-Disposition: attachment`.
-- `/extrair` — Download direto do coletor completo `extrair-apps.bat` (salva automaticamente um `.txt` no Desktop com Win32, AppX, Startup e serviços de terceiros).
-- `/coletar` — Atalho alternativo para `extrair-apps.bat`.
-- `/extrair-apps.bat` — Arquivo estático direto do coletor.
-
-## Como executar rápido em qualquer computador (Win + R)
-
-Pressione `Win + R` e cole (substituindo pelo domínio do seu deploy no Vercel):
-
-Verificador principal:
+Substitua `SEU-SITE.vercel.app` pelo link do seu deploy no Vercel:
 
 ```cmd
-cmd /c curl -fsSL https://SEU-SITE.vercel.app/bat -o "%TEMP%\verificar.bat" && "%TEMP%\verificar.bat"
+cmd /c curl -fsSL https://SEU-SITE.vercel.app/bat -o "%TEMP%\verificar-maquina.bat" && "%TEMP%\verificar-maquina.bat"
 ```
-
-Coletor completo para mapear Cloud vs Normal:
 
 ```cmd
 cmd /c curl -fsSL https://SEU-SITE.vercel.app/extrair -o "%TEMP%\extrair-apps.bat" && "%TEMP%\extrair-apps.bat"
 ```
 
-## Como descobrir e configurar os apps exclusivos de Cloud vs Normal
+## Deploy no Vercel
 
-1. Execute o `.bat` em **uma máquina Cloud conhecida** e salve o `.txt`.
-2. Execute o `.bat` em **uma máquina Normal conhecida** e salve o `.txt`.
-3. Abra a aba **Comparar logs** do site e carregue os dois arquivos `.txt` para ver exatamente quais programas e itens de inicialização diferem entre elas.
-4. Use a aba **Configurar apps** para gerar o bloco pronto (ou baixar o `.bat` atualizado) e substitua a seção `# === CONFIG_APPS_START ===` em `public/verificar.bat` no GitHub — o Vercel publica a nova versão automaticamente.
+1. Envie este repositório para o GitHub.
+2. No Vercel, clique em **Add New Project** e importe `BatHopedar`.
+3. O Vercel detecta **Vite** automaticamente (`npm run build`, saída `dist/`). Clique em **Deploy**.
 
-## Como subir no Vercel
-
-1. Envie estes arquivos para o repositório `Isaque-Medeiros/BatHopedar` no GitHub.
-2. Acesse [vercel.com](https://vercel.com), clique em **Add New Project** e selecione `BatHopedar`.
-3. O Vercel detectará **Vite** automaticamente (`npm run build`, saída `dist/`). Clique em **Deploy**.
-
-> O arquivo `.gitattributes` garante que `*.bat` e `*.ps1` mantenham quebras de linha Windows (`CRLF`) no Git.
+> O arquivo `.gitattributes` mantém quebras de linha Windows (`CRLF`) em `*.bat` e `*.ps1`.
