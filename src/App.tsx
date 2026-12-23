@@ -19,7 +19,7 @@ const SCRIPTS: ScriptItem[] = [
     href: '/verificar.bat',
     shortPath: '/bat',
     description:
-      'Identifica se a máquina é Cloud (25H2), Cloud atualizada para 26H2 pelo Windows Update ou Normal (26H2 nativa), listando programas e inicialização.',
+      'Mostra o resultado direto na tela (sem precisar rolar o log): versão 25H2/26H2, update via Windows Update e marcadores Cloud (Yubico, VirtualBox e VBoxTray).',
     buttonClass: 'bg-sky-700 hover:bg-sky-800 text-white',
   },
   {

@@ -20,30 +20,30 @@ set "EXIT_CODE=%ERRORLEVEL%"
 
 if exist "%TMP_PS1%" del /q "%TMP_PS1%" >nul 2>&1
 
-echo.
-pause
 exit /b %EXIT_CODE%
 
 :: __PS1_PAYLOAD_START__
 # ==============================================================================
 # BatHopedar - Verificador de Maquina Windows (Cloud 25H2 vs Normal 26H2)
+# Customizado com base no inventario real TOTVS (Cloud vs Normal)
 # Compativel com Windows PowerShell 5.1 | Somente leitura | Sem alteracoes no SO
 # ==============================================================================
 
 # === CONFIG_APPS_START ===
-# Edite as listas abaixo (ou gere no site BatHopedar) com trechos do nome dos
-# programas ou itens de inicializacao exclusivos de cada perfil.
+# Diferencas reais mapeadas a partir dos relatorios Cloud e Normal enviados:
 $AppsExclusivosCloud = @(
-    # Ex.: "Windows 365", "Citrix Workspace"
+    'Yubico Authenticator',
+    'YubiKey Manager CLI',
+    'Oracle VirtualBox Guest Additions'
 )
 $AppsExclusivosNormal = @(
-    # Ex.: "Nome do Programa Normal"
+    # Nenhum app Win32 exclusivo identificado na maquina Normal comparada
 )
 $StartupExclusivoCloud = @(
-    # Ex.: "Nome do Startup Cloud"
+    'VBoxTray'
 )
 $StartupExclusivoNormal = @(
-    # Ex.: "Nome do Startup Normal"
+    # Nenhum item de startup exclusivo identificado na maquina Normal comparada
 )
 # === CONFIG_APPS_END ===
 
@@ -54,33 +54,22 @@ try {
 
 $script:ReportLines = New-Object 'System.Collections.Generic.List[string]'
 
-function Write-Log {
-    param(
-        [string]$Text = '',
-        [ConsoleColor]$Color = [ConsoleColor]::Gray
-    )
-    Write-Host $Text -ForegroundColor $Color
+function Add-ReportLine {
+    param([string]$Text = '')
     $script:ReportLines.Add($Text) | Out-Null
 }
 
-function Write-Section {
+function Add-ReportSection {
     param([string]$Title)
-    Write-Log ''
-    Write-Log '========================================================================' DarkGray
-    Write-Log ("  " + $Title) White
-    Write-Log '========================================================================' DarkGray
+    Add-ReportLine ''
+    Add-ReportLine '========================================================================'
+    Add-ReportLine ('  ' + $Title)
+    Add-ReportLine '========================================================================'
 }
 
-function Write-KV {
-    param(
-        [string]$Label,
-        [string]$Value,
-        [ConsoleColor]$ValueColor = [ConsoleColor]::Gray
-    )
-    $padded = $Label.PadRight(26)
-    Write-Host ("  " + $padded + ": ") -NoNewline -ForegroundColor DarkGray
-    Write-Host $Value -ForegroundColor $ValueColor
-    $script:ReportLines.Add("  " + $padded + ": " + $Value) | Out-Null
+function Add-ReportKV {
+    param([string]$Label, [string]$Value)
+    Add-ReportLine ('  ' + $Label.PadRight(26) + ': ' + $Value)
 }
 
 function Format-DateBR {
@@ -106,13 +95,9 @@ function Convert-UnixSeconds {
 }
 
 function Convert-FileTimeDwords {
-    param(
-        [object]$High,
-        [object]$Low
-    )
+    param([object]$High, [object]$Low)
     if ($null -eq $High -or $null -eq $Low) { return $null }
     try {
-        # Evita extensao de sinal de DWORD de 32 bits com bit 31 ativo no PowerShell
         $h = ([int64]$High) -band 0xFFFFFFFFL
         $l = ([int64]$Low) -band 0xFFFFFFFFL
         $ft = ($h -shl 32) -bor $l
@@ -188,13 +173,26 @@ function Get-NormalizedVersionText {
     return $base.Trim()
 }
 
-try { Clear-Host } catch {}
+function Write-FlagLine {
+    param(
+        [string]$Label,
+        [bool]$Found,
+        [string]$Detail,
+        [ConsoleColor]$FoundColor = [ConsoleColor]::Cyan
+    )
+    if ($Found) {
+        Write-Host '    [SIM] ' -NoNewline -ForegroundColor $FoundColor
+        Write-Host ($Label.PadRight(36) + ' ' + $Detail) -ForegroundColor White
+    } else {
+        Write-Host '    [NAO] ' -NoNewline -ForegroundColor DarkGray
+        Write-Host ($Label.PadRight(36) + ' ' + $Detail) -ForegroundColor DarkGray
+    }
+}
 
-Write-Log '========================================================================' Cyan
-Write-Log '   BATHOPEDAR - VERIFICACAO DE MAQUINA (CLOUD 25H2 vs NORMAL 26H2)' Cyan
-Write-Log '   Coleta de imagem, historico de update, apps e inicializacao' DarkCyan
-Write-Log '========================================================================' Cyan
-Write-Host '  Analisando registro, pacotes CBS, Windows Update e programas...' -ForegroundColor DarkGray
+try { Clear-Host } catch {}
+Write-Host ''
+Write-Host '  BatHopedar - Analisando maquina (Cloud 25H2 vs Normal 26H2)...' -ForegroundColor Cyan
+Write-Host '  Aguarde alguns segundos...' -ForegroundColor DarkGray
 
 # 1. IDENTIDADE E PRIVILEGIOS
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -226,9 +224,7 @@ if ($null -ne $cs) {
 }
 
 $wmiOs = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction SilentlyContinue
-if ($null -ne $wmiOs) {
-    $osCaption = [string]$wmiOs.Caption
-}
+if ($null -ne $wmiOs) { $osCaption = [string]$wmiOs.Caption }
 
 try {
     $dsreg = & dsregcmd.exe /status 2>$null
@@ -260,29 +256,25 @@ $osInstallDate = if ($cv -and $cv.InstallDate) { Convert-UnixSeconds $cv.Install
 $osPrettyName = Get-NormalizedVersionText -ProductName $productNameRaw -BuildNumber $currentBuildNum -OsCaption $osCaption
 $fullBuild = $currentBuildStr + '.' + $ubr
 
-# 3. SINAL FORENSE A: SOURCE OS (UPGRADES IN-PLACE / FEATURE UPDATES)
+# 3. SINAL FORENSE A: SOURCE OS
 $sourceOsList = New-Object 'System.Collections.Generic.List[object]'
-$setupKey = Get-Item -Path 'HKLM:\SYSTEM\Setup' -ErrorAction SilentlyContinue
-if ($null -ne $setupKey) {
-    $sourceKeys = @(Get-ChildItem -Path 'HKLM:\SYSTEM\Setup' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Source OS*' })
-    foreach ($sk in $sourceKeys) {
-        $sp = Get-ItemProperty -Path $sk.PSPath -ErrorAction SilentlyContinue
-        if ($null -eq $sp) { continue }
-        $sDisplay = if ($sp.DisplayVersion) { ([string]$sp.DisplayVersion).Trim() } elseif ($sp.ReleaseId) { ([string]$sp.ReleaseId).Trim() } else { 'N/D' }
-        $sBuild = if ($sp.CurrentBuild) { ([string]$sp.CurrentBuild).Trim() } elseif ($sp.CurrentBuildNumber) { ([string]$sp.CurrentBuildNumber).Trim() } else { 'N/D' }
-        $sUbr = if ($null -ne $sp.UBR) { [string]$sp.UBR } else { '0' }
-        $sDate = if ($sp.InstallDate) { Convert-UnixSeconds $sp.InstallDate } else { $null }
-        $sName = $sk.PSChildName
-        $updateLabel = ''
-        if ($sName -match '\((.+)\)') { $updateLabel = $Matches[1] }
-        $sourceOsList.Add([PSCustomObject]@{
-            KeyName        = $sName
-            UpdatedText    = $updateLabel
-            DisplayVersion = $sDisplay
-            Build          = ($sBuild + '.' + $sUbr)
-            InstallDate    = $sDate
-        }) | Out-Null
-    }
+$sourceKeys = @(Get-ChildItem -Path 'HKLM:\SYSTEM\Setup' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Source OS*' })
+foreach ($sk in $sourceKeys) {
+    $sp = Get-ItemProperty -Path $sk.PSPath -ErrorAction SilentlyContinue
+    if ($null -eq $sp) { continue }
+    $sDisplay = if ($sp.DisplayVersion) { ([string]$sp.DisplayVersion).Trim() } elseif ($sp.ReleaseId) { ([string]$sp.ReleaseId).Trim() } else { 'N/D' }
+    $sBuild = if ($sp.CurrentBuild) { ([string]$sp.CurrentBuild).Trim() } elseif ($sp.CurrentBuildNumber) { ([string]$sp.CurrentBuildNumber).Trim() } else { 'N/D' }
+    $sUbr = if ($null -ne $sp.UBR) { [string]$sp.UBR } else { '0' }
+    $sDate = if ($sp.InstallDate) { Convert-UnixSeconds $sp.InstallDate } else { $null }
+    $updateLabel = ''
+    if ($sk.PSChildName -match '\((.+)\)') { $updateLabel = $Matches[1] }
+    $sourceOsList.Add([PSCustomObject]@{
+        KeyName        = $sk.PSChildName
+        UpdatedText    = $updateLabel
+        DisplayVersion = $sDisplay
+        Build          = ($sBuild + '.' + $sUbr)
+        InstallDate    = $sDate
+    }) | Out-Null
 }
 $sourceOsList = @($sourceOsList | Sort-Object -Property InstallDate -Descending)
 
@@ -323,7 +315,7 @@ try {
 } catch {}
 $cbsPackages = @($cbsPackages | Sort-Object -Property InstallTime -Descending)
 
-# 5. SINAL FORENSE C: HISTORICO DO WINDOWS UPDATE (COM - FUNCIONA SEM ADMIN)
+# 5. SINAL FORENSE C: HISTORICO DO WINDOWS UPDATE (COM)
 $wuEvents = New-Object 'System.Collections.Generic.List[object]'
 try {
     $session = New-Object -ComObject Microsoft.Update.Session
@@ -356,7 +348,7 @@ try {
 } catch {}
 $wuEvents = @($wuEvents | Sort-Object -Property Date -Descending)
 
-# 6. SINAL FORENSE D: ARTEFATOS DE DISCO E POLITICAS (INTUNE / GPO)
+# 6. SINAL FORENSE D: ARTEFATOS DE DISCO E POLITICAS
 $artifactPaths = @(
     @{ Label = 'C:\Windows.old'; Path = 'C:\Windows.old' },
     @{ Label = 'C:\$WINDOWS.~BT'; Path = 'C:\$WINDOWS.~BT' },
@@ -420,7 +412,7 @@ foreach ($ur in $uninstallRoots) {
     }
 }
 
-$appxAllowPattern = '(?i)(Windows365|RemoteDesktop|CompanyPortal|Teams|Citrix|VMware|Omnissa|Horizon|FortiClient|GlobalProtect|Zscaler|PulseSecure|AnyConnect|Cisco|TOTVS|SmartClient|Protheus|Fluig|Zoom|Slack|OneDrive|Chrome|Firefox|Brave|Adobe|CrowdStrike|SentinelOne|Netskope|Tanium|TeamViewer|AnyDesk|RustDesk|7-Zip|WinRAR|NotepadPlus|VSCode|VisualStudio|Docker|Postman|DBeaver|PgAdmin|Python|Git|Java|Sap|Salesforce|Okta|Duo|Bitwarden|1Password|KeePass|PowerBI)'
+$appxAllowPattern = '(?i)(Windows365|RemoteDesktop|CompanyPortal|Teams|Citrix|VMware|Omnissa|Horizon|FortiClient|GlobalProtect|Zscaler|PulseSecure|AnyConnect|Cisco|TOTVS|SmartClient|Protheus|Fluig|Zoom|Slack|OneDrive|Chrome|Firefox|Brave|Adobe|CrowdStrike|SentinelOne|Netskope|Tanium|TeamViewer|AnyDesk|RustDesk|7-Zip|WinRAR|NotepadPlus|VSCode|VisualStudio|Docker|Postman|DBeaver|PgAdmin|Python|Git|Java|Yubico|YubiKey|VirtualBox|Cloudflare)'
 $appxSkipPattern = '(?i)(VCLibs|UI\.Xaml|NET\.Native|DirectX|WebView|HEIF|VP9|Webp|RawImage|DesktopAppInstaller|WindowsCalculator|WindowsCamera|WindowsAlarms|WindowsMaps|WindowsSoundRecorder|WindowsFeedbackHub|WindowsCommunicationsApps|MicrosoftSolitaireCollection|BingWeather|BingNews|BingSearch|Xbox|Zune|MixedReality|GetHelp|Getstarted|People|YourPhone|Todos|Paint|ScreenSketch|MicrosoftStickyNotes|WindowsNotepad|WindowsTerminal|SecHealthUI|StorePurchaseApp|WindowsStore|Clipchamp|QuickAssist|PowerAutomateDesktop|Wallet|OfficeHub|SkypeApp|SoundRecorder|LanguageExperiencePack|Speech|CrossDevice|DevHome)'
 
 try {
@@ -504,27 +496,37 @@ foreach ($sf in $startupFolders) {
 }
 $startupItems = @($startupItems | Sort-Object -Property Scope, Name)
 
-# 9. COMPARACAO COM LISTAS CONFIGURADAS (OPCIONAL)
+# 9. CHECAGEM DOS INDICADORES EXCLUSIVOS CLOUD / NORMAL
+$cloudAppResults = New-Object 'System.Collections.Generic.List[object]'
 $cloudAppHits = New-Object 'System.Collections.Generic.List[string]'
-$normalAppHits = New-Object 'System.Collections.Generic.List[string]'
-$cloudStartupHits = New-Object 'System.Collections.Generic.List[string]'
-$normalStartupHits = New-Object 'System.Collections.Generic.List[string]'
-
 foreach ($pat in $AppsExclusivosCloud) {
     if ([string]::IsNullOrWhiteSpace($pat)) { continue }
     $found = @($installedApps | Where-Object { $_.Name -like ('*' + $pat + '*') })
-    foreach ($f in $found) { $cloudAppHits.Add($f.Name) | Out-Null }
+    $isFound = ($found.Count -gt 0)
+    $detail = if ($isFound) { 'v' + $found[0].Version } else { 'nao instalado' }
+    $cloudAppResults.Add([PSCustomObject]@{ Label = $pat; Found = $isFound; Detail = $detail; Kind = 'App' }) | Out-Null
+    if ($isFound) { $cloudAppHits.Add($found[0].Name) | Out-Null }
 }
+
+$normalAppHits = New-Object 'System.Collections.Generic.List[string]'
 foreach ($pat in $AppsExclusivosNormal) {
     if ([string]::IsNullOrWhiteSpace($pat)) { continue }
     $found = @($installedApps | Where-Object { $_.Name -like ('*' + $pat + '*') })
     foreach ($f in $found) { $normalAppHits.Add($f.Name) | Out-Null }
 }
+
+$cloudStartupResults = New-Object 'System.Collections.Generic.List[object]'
+$cloudStartupHits = New-Object 'System.Collections.Generic.List[string]'
 foreach ($pat in $StartupExclusivoCloud) {
     if ([string]::IsNullOrWhiteSpace($pat)) { continue }
     $found = @($startupItems | Where-Object { $_.Name -like ('*' + $pat + '*') -or $_.Command -like ('*' + $pat + '*') })
-    foreach ($f in $found) { $cloudStartupHits.Add($f.Name) | Out-Null }
+    $isFound = ($found.Count -gt 0)
+    $detail = if ($isFound) { $found[0].Status + ' / ' + $found[0].Scope } else { 'nao encontrado' }
+    $cloudStartupResults.Add([PSCustomObject]@{ Label = $pat; Found = $isFound; Detail = $detail; Kind = 'Startup' }) | Out-Null
+    if ($isFound) { $cloudStartupHits.Add($found[0].Name) | Out-Null }
 }
+
+$normalStartupHits = New-Object 'System.Collections.Generic.List[string]'
 foreach ($pat in $StartupExclusivoNormal) {
     if ([string]::IsNullOrWhiteSpace($pat)) { continue }
     $found = @($startupItems | Where-Object { $_.Name -like ('*' + $pat + '*') -or $_.Command -like ('*' + $pat + '*') })
@@ -540,7 +542,7 @@ $sourceWasOlder = $false
 $sourceOlderVersion = ''
 $source25H2Entry = $null
 foreach ($so in $sourceOsList) {
-    if ($so.DisplayVersion -eq '25H2') {
+    if ($so.DisplayVersion -eq '25H2' -or $so.Build -like '26200.*') {
         $sourceWas25H2 = $true
         if ($null -eq $source25H2Entry) { $source25H2Entry = $so }
     } elseif ($so.DisplayVersion -match '^(24H2|23H2|22H2|21H2)$') {
@@ -579,6 +581,7 @@ foreach ($we in $wuEvents) {
 
 $policyPinned25H2 = ($policyTargetEnabled -and $policyTargetInfo -eq '25H2')
 $hasWindowsOld = ($null -ne ($foundArtifacts | Where-Object { $_.Label -eq 'C:\Windows.old' } | Select-Object -First 1))
+$hasUpgradeEvidence = ($sourceWas25H2 -or $ekb26H2PostInstall -or $wu26H2Upgrade)
 
 $verdictTitle = ''
 $verdictSummary = ''
@@ -588,184 +591,200 @@ $verdictCode = 'INDETERMINADO'
 if ($displayVersion -eq '25H2') {
     $verdictCode = 'CLOUD'
     $verdictTitle = 'MAQUINA CLOUD (Windows 11 25H2)'
-    $verdictSummary = 'A versao atual da imagem e 25H2, correspondente ao perfil de funcionarios Cloud.'
     $verdictColor = [ConsoleColor]::Cyan
-    if ($normalHitsTotal -gt 0 -and $cloudHitsTotal -eq 0) {
-        $verdictSummary += ' ATENCAO: foram detectados itens da lista de perfil Normal!'
-        $verdictColor = [ConsoleColor]::Magenta
+    if ($cloudHitsTotal -gt 0) {
+        $verdictSummary = 'Windows 11 25H2 + ' + $cloudHitsTotal + ' indicador(es) exclusivo(s) de Cloud confirmado(s).'
+    } else {
+        $verdictSummary = 'Windows 11 25H2 (perfil Cloud). Nenhum app extra (Yubico/VirtualBox) foi detectado.'
     }
 } elseif ($displayVersion -eq '26H2') {
-    if ($sourceWas25H2 -or $ekb26H2PostInstall -or $wu26H2Upgrade) {
+    if ($hasUpgradeEvidence -and $cloudHitsTotal -gt 0) {
         $verdictCode = 'CLOUD_ATUALIZADA'
-        $verdictTitle = 'MAQUINA CLOUD (ERA 25H2 -> ATUALIZADA PARA 26H2)'
-        $verdictSummary = 'Foram encontrados indicios concretos de que esta maquina nasceu em 25H2 (Cloud) e foi atualizada para 26H2 pelo Windows Update.'
+        $verdictTitle = 'MAQUINA CLOUD (25H2 -> ATUALIZADA PARA 26H2)'
+        $verdictSummary = 'Origem 25H2 via Windows Update CONFIRMADA + ' + $cloudHitsTotal + ' indicador(es) exclusivo(s) de Cloud.'
+        $verdictColor = [ConsoleColor]::Yellow
+    } elseif ($hasUpgradeEvidence) {
+        $verdictCode = 'CLOUD_ATUALIZADA'
+        $verdictTitle = 'MAQUINA CLOUD (25H2 -> ATUALIZADA PARA 26H2)'
+        $verdictSummary = 'Ha evidencias concretas de que nasceu em 25H2 (Cloud) e foi atualizada para 26H2 pelo Windows Update.'
+        $verdictColor = [ConsoleColor]::Yellow
+    } elseif ($cloudHitsTotal -gt 0) {
+        $verdictCode = 'CLOUD_PELOS_APPS'
+        $verdictTitle = 'MAQUINA CLOUD (26H2 COM APPS EXCLUSIVOS CLOUD)'
+        $verdictSummary = 'Nao ha rastro de upgrade 25H2->26H2, mas encontrou ' + $cloudHitsTotal + ' indicador(es) exclusivo(s) de Cloud.'
         $verdictColor = [ConsoleColor]::Yellow
     } elseif ($policyPinned25H2) {
         $verdictCode = 'CLOUD_PROVAVEL'
         $verdictTitle = 'PROVAVEL MAQUINA CLOUD (26H2 COM POLITICA 25H2)'
-        $verdictSummary = 'A maquina esta em 26H2, mas ha politica de TargetReleaseVersion fixada em 25H2. Confira os programas abaixo antes de entregar.'
+        $verdictSummary = 'Politica TargetReleaseVersion fixada em 25H2. Confira o log completo antes de entregar.'
         $verdictColor = [ConsoleColor]::Yellow
     } elseif ($sourceWasOlder) {
         $verdictCode = 'UPGRADE_ANTERIOR'
-        $verdictTitle = ('26H2 ATUALIZADA DE ' + $sourceOlderVersion + ' (CONFERIR PERFIL)')
-        $verdictSummary = ('Existe historico Source OS da versao ' + $sourceOlderVersion + '. Valide pelos aplicativos e inicializacao abaixo.')
+        $verdictTitle = ('26H2 ATUALIZADA DE ' + $sourceOlderVersion + ' (CONFERIR)')
+        $verdictSummary = ('Source OS indica versao anterior ' + $sourceOlderVersion + '. Valide pelo log completo.')
         $verdictColor = [ConsoleColor]::Yellow
-    } elseif ($cloudHitsTotal -gt 0 -and $normalHitsTotal -eq 0) {
-        $verdictCode = 'CONFLITO_APPS'
-        $verdictTitle = 'CONFLITO: 26H2 NATIVA COM APLICATIVOS DE CLOUD'
-        $verdictSummary = 'O Windows nao mostra upgrade de 25H2, mas encontrou aplicativos configurados como exclusivos de Cloud.'
-        $verdictColor = [ConsoleColor]::Magenta
     } else {
         $verdictCode = 'NORMAL'
         $verdictTitle = 'MAQUINA NORMAL (Windows 11 26H2 NATIVA)'
-        $verdictSummary = 'A maquina esta em 26H2 sem evidencias de atualizacao vinda de 25H2. Corresponde ao perfil de funcionarios Normal.'
+        $verdictSummary = 'Windows 11 26H2 nativo, sem vestigios de 25H2 e sem apps exclusivos de Cloud.'
         $verdictColor = [ConsoleColor]::Green
     }
 } else {
     $verdictCode = 'INDETERMINADO'
     $verdictTitle = ('CONFERIR MANUALMENTE (VERSAO ' + $displayVersion + ')')
-    $verdictSummary = 'A versao atual nao e 25H2 nem 26H2. Verifique os detalhes do sistema e os programas instalados abaixo.'
+    $verdictSummary = 'Versao diferente de 25H2 e 26H2. Pressione L para ver o log completo.'
     $verdictColor = [ConsoleColor]::Magenta
 }
 
-if ($cloudHitsTotal -gt 0 -and $normalHitsTotal -gt 0) {
-    $verdictSummary += ' ALERTA: existem itens configurados de Cloud E de Normal ao mesmo tempo!'
+if ($normalHitsTotal -gt 0 -and $cloudHitsTotal -gt 0) {
+    $verdictSummary += ' ALERTA: itens de Cloud e Normal presentes!'
 }
 
-# ==============================================================================
-# SAIDA VISUAL COMPLETA E FORMATADA
-# ==============================================================================
-try { Clear-Host } catch {}
+# 11. MONTA O RELATORIO COMPLETO EM MEMORIA (PARA [L] VER LOG E [S] SALVAR .TXT)
+Add-ReportLine '========================================================================'
+Add-ReportLine '   BATHOPEDAR - RESULTADO COMPLETO DA VERIFICACAO (REFRESH TOTVS)'
+Add-ReportLine '========================================================================'
+Add-ReportLine ''
+Add-ReportLine '+----------------------------------------------------------------------+'
+Add-ReportLine ('|  VEREDITO : ' + $verdictTitle)
+Add-ReportLine ('|  CODIGO   : ' + $verdictCode)
+Add-ReportLine '+----------------------------------------------------------------------+'
+Add-ReportLine ('  ' + $verdictSummary)
 
-Write-Log '========================================================================' Cyan
-Write-Log '   BATHOPEDAR - RESULTADO DA VERIFICACAO (REFRESH TOTVS)' Cyan
-Write-Log '========================================================================' Cyan
-Write-Log ''
-Write-Log '+----------------------------------------------------------------------+' $verdictColor
-Write-Log ('|  VEREDITO : ' + $verdictTitle) $verdictColor
-Write-Log ('|  CODIGO   : ' + $verdictCode) $verdictColor
-Write-Log '+----------------------------------------------------------------------+' $verdictColor
-Write-Log ('  ' + $verdictSummary) $verdictColor
+Add-ReportSection '1. IDENTIFICACAO DA MAQUINA E SISTEMA'
+Add-ReportKV 'Data da verificacao' (Format-DateBR (Get-Date))
+Add-ReportKV 'Hostname' $hostname
+Add-ReportKV 'Numero de serie (BIOS)' $serial
+Add-ReportKV 'Fabricante / Modelo' ($manufacturer + ' / ' + $model)
+Add-ReportKV 'Usuario / Vinculo' ($userName + ' / ' + $joinStatus)
+Add-ReportKV 'Executando como Admin' ($(if ($isAdmin) { 'Sim' } else { 'Nao (modo leitura padrao)' }))
+Add-ReportKV 'Sistema operacional' $osPrettyName
+Add-ReportKV 'Edicao' $editionId
+Add-ReportKV 'Versao (DisplayVersion)' $displayVersion
+Add-ReportKV 'Build completa' $fullBuild
+Add-ReportKV 'BuildLabEx' $buildLabEx
+Add-ReportKV 'Data de instalacao SO' (Format-DateBR $osInstallDate)
+Add-ReportKV 'Politica versao alvo' ($(if ($policyTargetEnabled) { $policyTargetInfo + ' (ativa)' } else { $policyTargetInfo }))
 
-if (-not $isAdmin) {
-    Write-Log ''
-    Write-Log '  [AVISO] Executado sem privilegio de Administrador. Alguns artefatos' DarkYellow
-    Write-Log '  restritos podem nao aparecer, mas registro e Windows Update foram lidos.' DarkYellow
+Add-ReportSection '2. INDICADORES EXCLUSIVOS CLOUD (MAPEAMENTO REAL)'
+foreach ($r in $cloudAppResults) {
+    Add-ReportLine ('  ' + ($(if ($r.Found) { '[SIM]' } else { '[NAO]' })) + ' [App]     ' + $r.Label.PadRight(36) + ' | ' + $r.Detail)
+}
+foreach ($r in $cloudStartupResults) {
+    Add-ReportLine ('  ' + ($(if ($r.Found) { '[SIM]' } else { '[NAO]' })) + ' [Startup] ' + $r.Label.PadRight(36) + ' | ' + $r.Detail)
 }
 
-Write-Section '1. IDENTIFICACAO DA MAQUINA E SISTEMA'
-Write-KV 'Data da verificacao' (Format-DateBR (Get-Date)) White
-Write-KV 'Hostname' $hostname White
-Write-KV 'Numero de serie (BIOS)' $serial White
-Write-KV 'Fabricante / Modelo' ($manufacturer + ' / ' + $model)
-Write-KV 'Usuario / Vinculo' ($userName + ' / ' + $joinStatus)
-Write-KV 'Executando como Admin' ($(if ($isAdmin) { 'Sim' } else { 'Nao (modo leitura padrao)' }))
-Write-KV 'Sistema operacional' $osPrettyName White
-Write-KV 'Edicao' $editionId
-Write-KV 'Versao (DisplayVersion)' $displayVersion ($(if ($displayVersion -eq '25H2') { [ConsoleColor]::Cyan } elseif ($displayVersion -eq '26H2') { [ConsoleColor]::Green } else { [ConsoleColor]::Yellow }))
-Write-KV 'Build completa' $fullBuild
-Write-KV 'BuildLabEx' $buildLabEx
-Write-KV 'Data de instalacao SO' (Format-DateBR $osInstallDate)
-Write-KV 'Politica versao alvo' ($(if ($policyTargetEnabled) { $policyTargetInfo + ' (ativa)' } else { $policyTargetInfo }))
-
-Write-Section '2. ANALISE DE ORIGEM (25H2 ATUALIZADA PARA 26H2?)'
+Add-ReportSection '3. ANALISE DE ORIGEM (25H2 ATUALIZADA PARA 26H2?)'
 $s1Text = if ($sourceWas25H2) { 'SIM - Source OS indica 25H2 (' + (Format-DateBR $source25H2Entry.InstallDate) + ')' } else { 'NAO' }
 $s2Text = if ($ekb26H2PostInstall) { 'SIM - Enablement 26H2 instalado em ' + (Format-DateBR $ekb26H2Entry.InstallTime) } elseif ($ekb26H2NearInstall) { 'NAO (pre-integrado na data da imagem ISO)' } else { 'NAO' }
 $s3Text = if ($wu26H2Upgrade) { 'SIM - ' + (Format-DateBR $wu26H2Entry.Date) + ' (' + $wu26H2Entry.ResultLabel + ')' } else { 'NAO' }
 $s4Text = if ($policyPinned25H2) { 'SIM - TargetReleaseVersionInfo = 25H2' } else { 'NAO' }
 $s5Text = if ($hasWindowsOld) { 'SIM - Pasta C:\Windows.old presente' } else { 'NAO' }
 
-Write-KV 'Source OS era 25H2' $s1Text ($(if ($sourceWas25H2) { [ConsoleColor]::Yellow } else { [ConsoleColor]::DarkGray }))
-Write-KV 'eKB 26H2 pos-instalacao' $s2Text ($(if ($ekb26H2PostInstall) { [ConsoleColor]::Yellow } else { [ConsoleColor]::DarkGray }))
-Write-KV 'Windows Update -> 26H2' $s3Text ($(if ($wu26H2Upgrade) { [ConsoleColor]::Yellow } else { [ConsoleColor]::DarkGray }))
-Write-KV 'Politica fixada em 25H2' $s4Text ($(if ($policyPinned25H2) { [ConsoleColor]::Yellow } else { [ConsoleColor]::DarkGray }))
-Write-KV 'Pasta C:\Windows.old' $s5Text ($(if ($hasWindowsOld) { [ConsoleColor]::Yellow } else { [ConsoleColor]::DarkGray }))
+Add-ReportKV 'Source OS era 25H2' $s1Text
+Add-ReportKV 'eKB 26H2 pos-instalacao' $s2Text
+Add-ReportKV 'Windows Update -> 26H2' $s3Text
+Add-ReportKV 'Politica fixada em 25H2' $s4Text
+Add-ReportKV 'Pasta C:\Windows.old' $s5Text
 
 if ($sourceOsList.Count -gt 0) {
-    Write-Log ''
-    Write-Log '  Historico Source OS no Registro:' DarkGray
+    Add-ReportLine ''
+    Add-ReportLine '  Historico Source OS no Registro:'
     foreach ($so in $sourceOsList) {
         $txt = '    - ' + $so.DisplayVersion.PadRight(6) + ' | Build ' + $so.Build.PadRight(12) + ' | Instalado: ' + (Format-DateBR $so.InstallDate)
         if (-not [string]::IsNullOrWhiteSpace($so.UpdatedText)) { $txt += ' | ' + $so.UpdatedText }
-        Write-Log $txt Gray
+        Add-ReportLine $txt
     }
 }
-
 if ($cbsPackages.Count -gt 0) {
-    Write-Log ''
-    Write-Log '  Pacotes CBS de Enablement encontrados:' DarkGray
+    Add-ReportLine ''
+    Add-ReportLine '  Pacotes CBS de Enablement encontrados:'
     foreach ($cp in ($cbsPackages | Select-Object -First 8)) {
-        Write-Log ('    - [' + $cp.Tag + '] ' + $cp.StateLabel + ' | Data: ' + (Format-DateBR $cp.InstallTime)) Gray
-        Write-Log ('      ' + $cp.Name) DarkGray
+        Add-ReportLine ('    - [' + $cp.Tag + '] ' + $cp.StateLabel + ' | Data: ' + (Format-DateBR $cp.InstallTime))
+        Add-ReportLine ('      ' + $cp.Name)
     }
 }
-
 if ($wuEvents.Count -gt 0) {
-    Write-Log ''
-    Write-Log '  Historico Windows Update (atualizacoes de recurso):' DarkGray
+    Add-ReportLine ''
+    Add-ReportLine '  Historico Windows Update (atualizacoes de recurso):'
     foreach ($we in ($wuEvents | Select-Object -First 10)) {
-        Write-Log ('    - ' + (Format-DateBR $we.Date) + ' | ' + $we.ResultLabel + ' | ' + $we.Title) Gray
+        Add-ReportLine ('    - ' + (Format-DateBR $we.Date) + ' | ' + $we.ResultLabel + ' | ' + $we.Title)
     }
 }
-
 if ($foundArtifacts.Count -gt 0) {
-    Write-Log ''
-    Write-Log '  Artefatos de atualizacao no disco:' DarkGray
+    Add-ReportLine ''
+    Add-ReportLine '  Artefatos de atualizacao no disco:'
     foreach ($fa in $foundArtifacts) {
-        Write-Log ('    - ' + $fa.Label.PadRight(22) + ' | Criado: ' + (Format-DateBR $fa.CreationTime) + ' | Modif: ' + (Format-DateBR $fa.LastWrite)) Gray
+        Add-ReportLine ('    - ' + $fa.Label.PadRight(22) + ' | Criado: ' + (Format-DateBR $fa.CreationTime) + ' | Modif: ' + (Format-DateBR $fa.LastWrite))
     }
 }
 
-Write-Section '3. VERIFICACAO PELAS LISTAS CONFIGURADAS'
-$hasConfiguredLists = ($AppsExclusivosCloud.Count -gt 0 -or $AppsExclusivosNormal.Count -gt 0 -or $StartupExclusivoCloud.Count -gt 0 -or $StartupExclusivoNormal.Count -gt 0)
-if (-not $hasConfiguredLists) {
-    Write-Log '  Nenhuma lista de apps exclusivos configurada ainda.' DarkGray
-    Write-Log '  Dica: use os dois inventarios abaixo (ou o Comparador no site BatHopedar)' DarkGray
-    Write-Log '  para descobrir as diferencas entre uma maquina Cloud e uma Normal.' DarkGray
-} else {
-    Write-KV 'Apps exclusivos Cloud' ($(if ($cloudAppHits.Count -gt 0) { ($cloudAppHits | Select-Object -Unique) -join '; ' } else { 'Nenhum encontrado' })) ($(if ($cloudAppHits.Count -gt 0) { [ConsoleColor]::Cyan } else { [ConsoleColor]::DarkGray }))
-    Write-KV 'Apps exclusivos Normal' ($(if ($normalAppHits.Count -gt 0) { ($normalAppHits | Select-Object -Unique) -join '; ' } else { 'Nenhum encontrado' })) ($(if ($normalAppHits.Count -gt 0) { [ConsoleColor]::Green } else { [ConsoleColor]::DarkGray }))
-    Write-KV 'Startup exclusivo Cloud' ($(if ($cloudStartupHits.Count -gt 0) { ($cloudStartupHits | Select-Object -Unique) -join '; ' } else { 'Nenhum encontrado' })) ($(if ($cloudStartupHits.Count -gt 0) { [ConsoleColor]::Cyan } else { [ConsoleColor]::DarkGray }))
-    Write-KV 'Startup exclusivo Normal' ($(if ($normalStartupHits.Count -gt 0) { ($normalStartupHits | Select-Object -Unique) -join '; ' } else { 'Nenhum encontrado' })) ($(if ($normalStartupHits.Count -gt 0) { [ConsoleColor]::Green } else { [ConsoleColor]::DarkGray }))
-}
-
-Write-Section ('4. APLICATIVOS DE INICIALIZACAO (' + $startupItems.Count + ' itens)')
-if ($startupItems.Count -eq 0) {
-    Write-Log '  Nenhum item de inicializacao encontrado nas chaves Run ou pastas Startup.' DarkGray
-} else {
-    foreach ($si in $startupItems) {
-        $stColor = if ($si.Status -eq 'ATIVO') { [ConsoleColor]::Green } else { [ConsoleColor]::DarkYellow }
-        Write-Host ('  [' + $si.Status.PadRight(10) + '] ') -NoNewline -ForegroundColor $stColor
-        Write-Host ($si.Scope.PadRight(13) + ' | ' + $si.Name) -ForegroundColor White
-        $script:ReportLines.Add('  [' + $si.Status.PadRight(10) + '] ' + $si.Scope.PadRight(13) + ' | ' + $si.Name) | Out-Null
-        if (-not [string]::IsNullOrWhiteSpace($si.Command)) {
-            $cmdShort = if ($si.Command.Length -gt 120) { $si.Command.Substring(0, 120) + '...' } else { $si.Command }
-            Write-Log ('                 -> ' + $cmdShort) DarkGray
-        }
+Add-ReportSection ('4. APLICATIVOS DE INICIALIZACAO (' + $startupItems.Count + ' itens)')
+foreach ($si in $startupItems) {
+    Add-ReportLine ('  [' + $si.Status.PadRight(10) + '] ' + $si.Scope.PadRight(13) + ' | ' + $si.Name)
+    if (-not [string]::IsNullOrWhiteSpace($si.Command)) {
+        $cmdShort = if ($si.Command.Length -gt 120) { $si.Command.Substring(0, 120) + '...' } else { $si.Command }
+        Add-ReportLine ('                 -> ' + $cmdShort)
     }
 }
 
-Write-Section ('5. PROGRAMAS INSTALADOS (' + $installedApps.Count + ' itens)')
-if ($installedApps.Count -eq 0) {
-    Write-Log '  Nenhum programa listado.' DarkGray
-} else {
-    foreach ($app in $installedApps) {
-        $verText = if ([string]::IsNullOrWhiteSpace($app.Version)) { '-' } else { $app.Version }
-        $line = '  - ' + $app.Name + '  |  v' + $verText + '  |  ' + $app.Source
-        Write-Log $line Gray
-    }
+Add-ReportSection ('5. PROGRAMAS INSTALADOS (' + $installedApps.Count + ' itens)')
+foreach ($app in $installedApps) {
+    $verText = if ([string]::IsNullOrWhiteSpace($app.Version)) { '-' } else { $app.Version }
+    Add-ReportLine ('  - ' + $app.Name + '  |  v' + $verText + '  |  ' + $app.Source)
 }
 
-Write-Log ''
-Write-Log '========================================================================' DarkGray
-Write-Log '  FIM DO RELATORIO - BatHopedar' DarkGray
-Write-Log '========================================================================' DarkGray
-Write-Log ''
+Add-ReportLine ''
+Add-ReportLine '========================================================================'
+Add-ReportLine '  FIM DO RELATORIO - BatHopedar'
+Add-ReportLine '========================================================================'
 
-# 11. EXPORTACAO OPCIONAL DO RELATORIO EM .TXT
-try {
-    $ans = Read-Host '  Deseja salvar este relatorio em .txt no Desktop? [S/N]'
-    if ($ans -match '^(s|sim|y|yes)$') {
+# 12. FUNCAO DO RESUMO COMPACTO (CABE 100% NA TELA SEM ROLAR)
+function Show-CompactResult {
+    param([string]$StatusMessage = '')
+    try { Clear-Host } catch {}
+    Write-Host '========================================================================' -ForegroundColor Cyan
+    Write-Host '   BATHOPEDAR - RESULTADO DA VERIFICACAO (REFRESH TOTVS)' -ForegroundColor Cyan
+    Write-Host '========================================================================' -ForegroundColor Cyan
+    Write-Host ''
+    Write-Host '+----------------------------------------------------------------------+' -ForegroundColor $verdictColor
+    Write-Host ('|  ' + $verdictTitle.PadRight(68) + '|') -ForegroundColor $verdictColor
+    Write-Host '+----------------------------------------------------------------------+' -ForegroundColor $verdictColor
+    Write-Host ('  ' + $verdictSummary) -ForegroundColor $verdictColor
+    Write-Host ''
+    Write-Host ('  Hostname : ' + $hostname.PadRight(20) + ' | Serial  : ' + $serial) -ForegroundColor White
+    Write-Host ('  Windows  : ' + ($osPrettyName + ' ' + $displayVersion).PadRight(20) + ' | Build   : ' + $fullBuild) -ForegroundColor White
+    Write-Host ('  Modelo   : ' + $model) -ForegroundColor Gray
+    Write-Host ('  Instalado: ' + (Format-DateBR $osInstallDate)) -ForegroundColor Gray
+    Write-Host ''
+    Write-Host '  Indicadores exclusivos de Cloud:' -ForegroundColor White
+    foreach ($r in $cloudAppResults) {
+        Write-FlagLine -Label $r.Label -Found $r.Found -Detail $r.Detail -FoundColor Cyan
+    }
+    foreach ($r in $cloudStartupResults) {
+        Write-FlagLine -Label ($r.Label + ' (Startup)') -Found $r.Found -Detail $r.Detail -FoundColor Cyan
+    }
+    Write-Host ''
+    Write-Host '  Sinais de update (25H2 -> 26H2):' -ForegroundColor White
+    Write-FlagLine -Label 'Source OS era 25H2' -Found $sourceWas25H2 -Detail ($(if ($sourceWas25H2) { Format-DateBR $source25H2Entry.InstallDate } else { 'nao encontrado' })) -FoundColor Yellow
+    Write-FlagLine -Label 'eKB 26H2 pos-instalacao' -Found $ekb26H2PostInstall -Detail ($(if ($ekb26H2PostInstall) { Format-DateBR $ekb26H2Entry.InstallTime } elseif ($ekb26H2NearInstall) { 'pre-integrado na ISO' } else { 'nao encontrado' })) -FoundColor Yellow
+    Write-FlagLine -Label 'Windows Update -> 26H2' -Found $wu26H2Upgrade -Detail ($(if ($wu26H2Upgrade) { Format-DateBR $wu26H2Entry.Date } else { 'nao encontrado' })) -FoundColor Yellow
+    Write-FlagLine -Label 'Politica fixada em 25H2' -Found $policyPinned25H2 -Detail $policyTargetInfo -FoundColor Yellow
+    Write-FlagLine -Label 'Pasta C:\Windows.old' -Found $hasWindowsOld -Detail ($(if ($hasWindowsOld) { 'presente' } else { 'ausente' })) -FoundColor Yellow
+    Write-Host ''
+    Write-Host ('  Total coletado: ' + $installedApps.Count + ' apps | ' + $startupItems.Count + ' itens de startup' + ($(if (-not $isAdmin) { ' | Sem Admin' } else { '' }))) -ForegroundColor DarkGray
+    if (-not [string]::IsNullOrWhiteSpace($StatusMessage)) {
+        Write-Host ''
+        Write-Host ('  ' + $StatusMessage) -ForegroundColor Green
+    }
+    Write-Host ''
+    Write-Host '------------------------------------------------------------------------' -ForegroundColor DarkGray
+    Write-Host '  [L] Ver log completo   [S] Salvar .txt no Desktop   [Enter] Sair' -ForegroundColor White
+    Write-Host '------------------------------------------------------------------------' -ForegroundColor DarkGray
+}
+
+function Save-ReportTxt {
+    try {
         $desktop = [Environment]::GetFolderPath('Desktop')
         if ([string]::IsNullOrWhiteSpace($desktop) -or -not (Test-Path -LiteralPath $desktop)) {
             $desktop = Join-Path $env:USERPROFILE 'Desktop'
@@ -779,10 +798,38 @@ try {
         $fileName = 'Relatorio_' + $safeHost + '_' + $safeSerial + '_' + $stamp + '.txt'
         $outPath = Join-Path $desktop $fileName
         [IO.File]::WriteAllLines($outPath, $script:ReportLines.ToArray(), [Text.UTF8Encoding]::new($true))
-        Write-Host ('  [OK] Relatorio salvo em: ' + $outPath) -ForegroundColor Green
+        return ('[OK] Relatorio salvo em: ' + $outPath)
+    } catch {
+        return '[AVISO] Nao foi possivel salvar o arquivo .txt.'
     }
-} catch {
-    Write-Host '  [AVISO] Nao foi possivel salvar o arquivo .txt automaticamente.' -ForegroundColor Yellow
+}
+
+# 13. EXIBE O RESUMO DIRETO NA TELA E PERMITE VER LOG OU SALVAR
+$statusMsg = ''
+while ($true) {
+    Show-CompactResult -StatusMessage $statusMsg
+    $statusMsg = ''
+    $choice = Read-Host '  Opcao'
+    if ([string]::IsNullOrWhiteSpace($choice) -or $choice -match '^(x|q|n|sair)$') {
+        break
+    } elseif ($choice -match '^(l|log|ver)$') {
+        try { Clear-Host } catch {}
+        foreach ($ln in $script:ReportLines) {
+            if ($ln -match '^\|\s*VEREDITO') { Write-Host $ln -ForegroundColor $verdictColor }
+            elseif ($ln -match '^===') { Write-Host $ln -ForegroundColor DarkGray }
+            elseif ($ln -match '^\s+[1-5]\.\s+') { Write-Host $ln -ForegroundColor White }
+            elseif ($ln -match '^\s+\[SIM\]') { Write-Host $ln -ForegroundColor Cyan }
+            elseif ($ln -match '^\s+\[ATIVO') { Write-Host $ln -ForegroundColor Green }
+            elseif ($ln -match '^\s+\[DESATIVADO') { Write-Host $ln -ForegroundColor DarkYellow }
+            else { Write-Host $ln -ForegroundColor Gray }
+        }
+        Write-Host ''
+        [void](Read-Host '  Pressione Enter para voltar ao resumo')
+    } elseif ($choice -match '^(s|sim|y|salvar)$') {
+        $statusMsg = Save-ReportTxt
+    } else {
+        $statusMsg = 'Opcao invalida. Digite L (log), S (salvar) ou Enter (sair).'
+    }
 }
 
 exit 0
