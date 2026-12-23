@@ -25,13 +25,24 @@ Depois de importar este repositório no Vercel, o `vercel.json` libera automatic
 - `/download` — Atalho alternativo para o mesmo `.bat`.
 - `/verificar` — Atalho alternativo para o mesmo `.bat`.
 - `/verificar.bat` — Arquivo estático direto com `Content-Disposition: attachment`.
+- `/extrair` — Download direto do coletor completo `extrair-apps.bat` (salva automaticamente um `.txt` no Desktop com Win32, AppX, Startup e serviços de terceiros).
+- `/coletar` — Atalho alternativo para `extrair-apps.bat`.
+- `/extrair-apps.bat` — Arquivo estático direto do coletor.
 
 ## Como executar rápido em qualquer computador (Win + R)
 
 Pressione `Win + R` e cole (substituindo pelo domínio do seu deploy no Vercel):
 
+Verificador principal:
+
 ```cmd
 cmd /c curl -fsSL https://SEU-SITE.vercel.app/bat -o "%TEMP%\verificar.bat" && "%TEMP%\verificar.bat"
+```
+
+Coletor completo para mapear Cloud vs Normal:
+
+```cmd
+cmd /c curl -fsSL https://SEU-SITE.vercel.app/extrair -o "%TEMP%\extrair-apps.bat" && "%TEMP%\extrair-apps.bat"
 ```
 
 ## Como descobrir e configurar os apps exclusivos de Cloud vs Normal

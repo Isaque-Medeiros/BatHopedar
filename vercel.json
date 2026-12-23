@@ -11,6 +11,14 @@
     {
       "source": "/verificar",
       "destination": "/verificar.bat"
+    },
+    {
+      "source": "/extrair",
+      "destination": "/extrair-apps.bat"
+    },
+    {
+      "source": "/coletar",
+      "destination": "/extrair-apps.bat"
     }
   ],
   "headers": [
@@ -24,6 +32,27 @@
         {
           "key": "Content-Disposition",
           "value": "attachment; filename=\"verificar-maquina.bat\""
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        }
+      ]
+    },
+    {
+      "source": "/(extrair-apps\\.bat|extrair|coletar)",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/octet-stream"
+        },
+        {
+          "key": "Content-Disposition",
+          "value": "attachment; filename=\"extrair-apps.bat\""
         },
         {
           "key": "Cache-Control",

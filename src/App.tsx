@@ -40,6 +40,8 @@ const CHECKS = [
 export default function App() {
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedExtractCmd, setCopiedExtractCmd] = useState(false);
+  const [copiedExtractUrl, setCopiedExtractUrl] = useState(false);
 
   const [cloudAppsText, setCloudAppsText] = useState('');
   const [normalAppsText, setNormalAppsText] = useState('');
@@ -55,6 +57,8 @@ export default function App() {
 
   const shortDownloadUrl = `${origin}/bat`;
   const quickRunCommand = `cmd /c curl -fsSL ${shortDownloadUrl} -o "%TEMP%\\verificar.bat" && "%TEMP%\\verificar.bat"`;
+  const shortExtractUrl = `${origin}/extrair`;
+  const quickExtractCommand = `cmd /c curl -fsSL ${shortExtractUrl} -o "%TEMP%\\extrair-apps.bat" && "%TEMP%\\extrair-apps.bat"`;
 
   const copyText = async (text: string, setFlag: (value: boolean) => void) => {
     try {
@@ -245,6 +249,74 @@ export default function App() {
             <p className="text-sm text-slate-600 leading-relaxed">
               Imagem 26H2 sem vestígios de atualização vinda de 25H2. Exibe o inventário completo para validação visual final antes da entrega.
             </p>
+          </div>
+        </section>
+
+        <section
+          id="coletor"
+          className="bg-white border border-slate-200 rounded-xl p-6 md:p-7 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center"
+        >
+          <div className="lg:col-span-7 space-y-3">
+            <div className="text-xs font-medium text-slate-500">
+              Script auxiliar de mapeamento · Atalho /extrair
+            </div>
+            <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+              Extrair todos os programas de Cloud e Normal
+            </h2>
+            <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">
+              Rode o <span className="font-mono text-slate-800">extrair-apps.bat</span> em uma máquina Cloud conhecida e em uma Normal conhecida. Ele salva automaticamente um arquivo <span className="font-mono text-slate-800">.txt</span> no Desktop com programas Win32, pacotes AppX, itens de inicialização (Startup) e serviços de terceiros — pronto para comparar e configurar no verificador principal.
+            </p>
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <a
+                href="/extrair-apps.bat"
+                download="extrair-apps.bat"
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="w-4 h-4" />
+                Baixar extrair-apps.bat
+              </a>
+              <button
+                type="button"
+                onClick={() => copyText(shortExtractUrl, setCopiedExtractUrl)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {copiedExtractUrl ? (
+                  <Check className="w-4 h-4 text-emerald-600" />
+                ) : (
+                  <Copy className="w-4 h-4" />
+                )}
+                {copiedExtractUrl ? 'Link /extrair copiado' : 'Copiar link (/extrair)'}
+              </button>
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 space-y-3">
+            <div className="text-xs font-semibold text-slate-800">
+              Comando Win + R do coletor
+            </div>
+            <div className="bg-slate-950 text-slate-100 rounded-lg p-3.5 font-mono text-xs leading-relaxed break-all select-all">
+              {quickExtractCommand}
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => copyText(quickExtractCommand, setCopiedExtractCmd)}
+                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-slate-900 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200/80 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {copiedExtractCmd ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                {copiedExtractCmd ? 'Comando copiado' : 'Copiar comando /extrair'}
+              </button>
+              <a
+                href="/coletar"
+                className="text-xs font-mono text-slate-600 hover:text-sky-700 whitespace-nowrap shrink-0 inline-flex items-center gap-1"
+              >
+                /coletar <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
           </div>
         </section>
 
