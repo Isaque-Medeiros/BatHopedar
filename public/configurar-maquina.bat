@@ -535,6 +535,10 @@ function Get-SpreadsheetUserFromClipboard {
     $modelo         = if ($bestRow.Count -gt 14) { $bestRow[14].Trim() } else { 'N/D' }
     $seriePlanilha  = if ($bestRow.Count -gt 15) { $bestRow[15].Trim() } else { '' }
     $patrimonio     = if ($bestRow.Count -gt 16) { $bestRow[16].Trim() } else { 'N/D' }
+    $beyondTrust    = if ($bestRow.Count -gt 19) { $bestRow[19].Trim() } else { '' }
+    $pacoteOffice   = if ($bestRow.Count -gt 20) { $bestRow[20].Trim() } else { '' }
+    $webAgent       = if ($bestRow.Count -gt 21) { $bestRow[21].Trim() } else { '' }
+    $fieldResp      = if ($bestRow.Count -gt 22) { $bestRow[22].Trim() } else { '' }
     $expected       = Get-UserProfileFromText -PadraoRaw $padrao
 
     return [PSCustomObject]@{
@@ -545,6 +549,10 @@ function Get-SpreadsheetUserFromClipboard {
         Modelo         = $modelo
         SeriePlanilha  = $seriePlanilha
         Patrimonio     = $patrimonio
+        BeyondTrust    = $beyondTrust
+        PacoteOffice   = $pacoteOffice
+        WebAgent       = $webAgent
+        FieldResp      = $fieldResp
         ExpectedType   = $expected
         ColsCount      = $bestRow.Count
     }
@@ -1177,6 +1185,10 @@ function Build-ReportLines {
     Add-ReportLine ('  ' + $CheckObj.Subline1)
     Add-ReportLine ('  ' + ($CheckObj.Subline2 -replace '^\S+\s+', ''))
 
+    if (-not [string]::IsNullOrWhiteSpace($script:DivergenceOverrideNote)) {
+        Add-ReportLine ('  *** ' + $script:DivergenceOverrideNote)
+    }
+
     if ($null -ne $UserObj -and $UserObj.ExpectedType -ne 'NAO_INFORMADO') {
         Add-ReportSection '0. COMPARACAO COM USUARIO INFORMADO'
         Add-ReportKV 'Origem da informacao' $UserObj.Source
@@ -1187,6 +1199,26 @@ function Build-ReportLines {
         Add-ReportKV 'Modelo / Patrimonio' ($UserObj.Modelo + ' / ' + $UserObj.Patrimonio)
         Add-ReportKV 'Serial na planilha' ($(if ($UserObj.SeriePlanilha) { $UserObj.SeriePlanilha } else { 'N/D' }))
         Add-ReportKV 'Serial BIOS x Planilha' $CheckObj.SerialState
+        if ($UserObj.PSObject.Properties['BeyondTrust'] -and -not [string]::IsNullOrWhiteSpace($UserObj.BeyondTrust)) {
+            Add-ReportKV 'BeyondTrust (planilha)' $UserObj.BeyondTrust
+        }
+        if ($UserObj.PSObject.Properties['PacoteOffice'] -and -not [string]::IsNullOrWhiteSpace($UserObj.PacoteOffice)) {
+            Add-ReportKV 'Pacote Office (planilha)' $UserObj.PacoteOffice
+        }
+        if ($UserObj.PSObject.Properties['WebAgent'] -and -not [string]::IsNullOrWhiteSpace($UserObj.WebAgent)) {
+            Add-ReportKV 'WebAgent (planilha)' $UserObj.WebAgent
+        }
+        if ($UserObj.PSObject.Properties['FieldResp'] -and -not [string]::IsNullOrWhiteSpace($UserObj.FieldResp)) {
+            Add-ReportKV 'Field responsavel' $UserObj.FieldResp
+        }
+    }
+
+    if ($null -ne $script:ChecklistResults -and $script:ChecklistResults.Count -gt 0) {
+        Add-ReportSection '0B. CHECKLIST HUMANO (FIELD)'
+        foreach ($ci in $script:ChecklistResults) {
+            $tag = if ($ci.Checked) { '[OK]      ' } else { '[PENDENTE]' }
+            Add-ReportLine ('  ' + $tag + ' ' + $ci.Title + '  (' + $ci.OpenedText + ')')
+        }
     }
 
     Add-ReportSection '1. IDENTIFICACAO DA MAQUINA E SISTEMA'
@@ -1408,10 +1440,11 @@ function Show-Dashboard {
     }
 
     $footer = '  ' +
-        (ConvertTo-Ansi '[L]' 'Cyan' -Bold) + ' Log completo   ' +
+        (ConvertTo-Ansi '[L]' 'Cyan' -Bold) + ' Log   ' +
         (ConvertTo-Ansi '[S]' 'Cyan' -Bold) + ' Salvar .txt   ' +
-        (ConvertTo-Ansi '[U]' 'Cyan' -Bold) + ' Trocar usuario   ' +
-        (ConvertTo-Ansi '[Enter]' 'Muted' -Bold) + ' Sair'
+        (ConvertTo-Ansi '[U]' 'Cyan' -Bold) + ' Trocar usr   ' +
+        (ConvertTo-Ansi '[Enter/C]' 'Green' -Bold) + ' Checklist Field   ' +
+        (ConvertTo-Ansi '[Q]' 'Muted' -Bold) + ' Sair'
     Write-VtOrColor $footer White
 }
 
@@ -1436,53 +1469,682 @@ function Save-ReportTxt {
 }
 
 # ==============================================================================
-# 13. FLUXO INTERATIVO (COMPARACAO AUTOMATICA + MENU)
+# 13. CONFIRMACAO DE DIVERGENCIA + CHECKLIST HUMANO (FIELD)
+# ==============================================================================
+$script:DivergenceOverrideNote = ''
+$script:ChecklistResults = New-Object 'System.Collections.Generic.List[object]'
+
+function Get-DivergenceDetails {
+    param([object]$UserObj, [object]$CheckObj)
+    $reasons = New-Object 'System.Collections.Generic.List[string]'
+    $exp = if ($null -ne $UserObj) { $UserObj.ExpectedType } else { 'NAO_INFORMADO' }
+    $mixedApps = ($normalHitsTotal -gt 0 -and $cloudHitsTotal -gt 0)
+
+    if ($exp -in @('CLOUD', 'NORMAL') -and $machineClass -in @('CLOUD', 'NORMAL') -and $machineClass -ne $exp) {
+        $reasons.Add('Perfil divergente: usuario espera ' + $exp + ', mas a maquina e ' + $machineShortType + '.') | Out-Null
+    }
+    if ($CheckObj.SerialState -eq 'DIVERGE') {
+        $reasons.Add('Serial divergente: planilha informa "' + $UserObj.SeriePlanilha + '", mas a BIOS e "' + $serial + '".') | Out-Null
+    }
+    if ($mixedApps) {
+        $reasons.Add('Indicadores misturados: foram encontrados itens de Cloud e Normal juntos.') | Out-Null
+    }
+    if ($CheckObj.Status -eq 'ATENCAO' -and $machineClass -eq 'INCERTO') {
+        $reasons.Add('Classificacao incerta (' + $machineShortType + '): ' + $verdictSummary) | Out-Null
+    }
+    if ($reasons.Count -eq 0) {
+        $reasons.Add($CheckObj.Subline1) | Out-Null
+    }
+    return @($reasons)
+}
+
+function Show-ReportViewer {
+    param([object]$CheckObj)
+    try { Clear-Host } catch {}
+    foreach ($ln in $script:ReportLines) {
+        if ($ln -match '^\|\s*(VEREDITO|ENTREGA|RESUMO)') { Write-Host $ln -ForegroundColor $CheckObj.Fallback }
+        elseif ($ln -match '^===') { Write-Host $ln -ForegroundColor DarkGray }
+        elseif ($ln -match '^\s+[0-5]B?\.\s+') { Write-Host $ln -ForegroundColor White }
+        elseif ($ln -match '^\s+\*\*\*') { Write-Host $ln -ForegroundColor Yellow }
+        elseif ($ln -match '^\s+\[OK\]') { Write-Host $ln -ForegroundColor Green }
+        elseif ($ln -match '^\s+\[PENDENTE\]') { Write-Host $ln -ForegroundColor DarkYellow }
+        elseif ($ln -match '^\s+\[SIM\]') { Write-Host $ln -ForegroundColor Cyan }
+        elseif ($ln -match '^\s+\[ATIVO') { Write-Host $ln -ForegroundColor Green }
+        elseif ($ln -match '^\s+\[DESATIVADO') { Write-Host $ln -ForegroundColor DarkYellow }
+        else { Write-Host $ln -ForegroundColor Gray }
+    }
+    Write-Host ''
+    [void](Read-Host '  Pressione Enter para voltar')
+}
+
+function Confirm-DivergenceIfNeeded {
+    param([object]$UserObj, [object]$CheckObj)
+    $script:DivergenceOverrideNote = ''
+    if ($CheckObj.Status -notin @('DIVERGE', 'ATENCAO')) {
+        return 'CONTINUE'
+    }
+
+    if ($CheckObj.ShouldBeep) {
+        try {
+            [Console]::Beep(620, 180)
+            [Console]::Beep(420, 220)
+        } catch {}
+    }
+
+    $reasons = @(Get-DivergenceDetails -UserObj $UserObj -CheckObj $CheckObj)
+    $boxBorder = if ($CheckObj.Status -eq 'DIVERGE') { 'Red' } else { 'Yellow' }
+    $boxBg     = if ($CheckObj.Status -eq 'DIVERGE') { 'BgRed' } else { 'BgAmber' }
+    $boxFall   = if ($CheckObj.Status -eq 'DIVERGE') { [ConsoleColor]::Red } else { [ConsoleColor]::Yellow }
+    $boxTitle  = if ($CheckObj.Status -eq 'DIVERGE') { 'AVISO DE DIVERGENCIA DETECTADA' } else { 'AVISO - REVISAO NECESSARIA' }
+
+    while ($true) {
+        try { Clear-Host } catch {}
+        Write-Host ''
+        $hdr = '  ' + $script:G_STAR + ' BATFASTDB4  ' + $script:G_MID + '  Alerta antes de prosseguir'
+        Write-GradientLine -Text $hdr -FallbackColor Cyan -Bold
+        Write-Host ''
+
+        Write-VtOrColor (Get-BoxTop $boxTitle 74 $boxBorder $boxBorder) $boxFall
+        Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi (Cut-Text $CheckObj.Headline 68) $boxBorder -Bold)) 74 $boxBorder $boxBg) $boxFall
+        Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi ('Hostname: ' + $hostname + '  |  BIOS Serial: ' + $serial) 'White')) 74 $boxBorder $boxBg) $boxFall
+        Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi ('Maquina : ' + $machineShortType + '  |  Win ' + $displayVersion + ' (' + $fullBuild + ')') 'Text')) 74 $boxBorder $boxBg) $boxFall
+        if ($null -ne $UserObj -and $UserObj.Source -ne 'Consulta') {
+            $uInfo = 'Usuario : ' + (Cut-Text $UserObj.Nome 26) + '  |  Esperado: ' + $UserObj.ExpectedType
+            Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi $uInfo 'Text')) 74 $boxBorder $boxBg) $boxFall
+        }
+        Write-VtOrColor (Get-BoxBot 74 $boxBorder) $boxFall
+        Write-Host ''
+
+        Write-VtOrColor (Get-BoxTop 'Detalhes encontrados' 74 'Border' 'White') Cyan
+        foreach ($r in $reasons) {
+            $line1 = Cut-Text $r 66
+            Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi $script:G_FAIL $boxBorder -Bold) + ' ' + (ConvertTo-Ansi $line1 'White')) 74) Gray
+            if ($r.Length -gt 66) {
+                $rest = $r.Substring(66).Trim()
+                Write-VtOrColor (Get-BoxLine ('    ' + (ConvertTo-Ansi (Cut-Text $rest 66) 'Muted')) 74) Gray
+            }
+        }
+        Write-VtOrColor (Get-BoxBot 74) DarkGray
+        Write-Host ''
+
+        $q1 = (Read-Host '  Deseja continuar mesmo assim? [S] Sim  /  [N] Nao  /  [L] Log  /  [U] Trocar usr').Trim()
+        if ($q1 -match '^(?i)(l|log|ver)$') {
+            Show-ReportViewer -CheckObj $CheckObj
+            continue
+        }
+        if ($q1 -match '^(?i)(u|usr|usuario|trocar)$') {
+            return 'CHANGE_USER'
+        }
+        if ($q1 -match '^(?i)(s|sim|y|yes)$') {
+            Write-Host ''
+            Write-VtOrColor ('  ' + (ConvertTo-Ansi 'CONFIRMACAO OBRIGATORIA:' $boxBorder -Bold) + ' ' + (ConvertTo-Ansi 'Voce assumira o risco de prosseguir com divergencia.' 'Text')) $boxFall
+            $q2 = (Read-Host '  Digite CONFIRMAR para continuar mesmo assim (ou Enter para cancelar)').Trim()
+            if ($q2.ToUpperInvariant() -eq 'CONFIRMAR') {
+                $script:DivergenceOverrideNote = 'DIVERGENCIA/ALERTA CONFIRMADO MANUALMENTE pelo Field em ' + (Format-DateBR (Get-Date))
+                Build-ReportLines -UserObj $UserObj -CheckObj $CheckObj
+                return 'CONTINUE'
+            }
+            Write-VtOrColor ('  ' + (ConvertTo-Ansi 'Confirmacao cancelada. Nada foi alterado.' 'Yellow')) Yellow
+            Start-Sleep -Milliseconds 900
+            continue
+        }
+
+        # Qualquer outra resposta (N / Enter) -> oferece opcoes seguras antes de encerrar
+        Write-Host ''
+        $qAbort = (Read-Host '  [U] Trocar usuario   [L] Ver log   [S] Salvar .txt   [Enter] Encerrar').Trim()
+        if ($qAbort -match '^(?i)(u|usr|usuario|trocar)$') {
+            return 'CHANGE_USER'
+        } elseif ($qAbort -match '^(?i)(l|log|ver)$') {
+            Show-ReportViewer -CheckObj $CheckObj
+            continue
+        } elseif ($qAbort -match '^(?i)(s|sim|salvar)$') {
+            $savedMsg = Save-ReportTxt
+            Write-VtOrColor ('  ' + (ConvertTo-Ansi $savedMsg 'Green')) Green
+            Start-Sleep -Milliseconds 1400
+            return 'ABORT'
+        } else {
+            return 'ABORT'
+        }
+    }
+}
+
+function Get-FieldChecklistItems {
+    param([object]$UserObj)
+
+    $appTip = 'Confira apps padrao (Chrome, Office, BeyondTrust, CrowdStrike)'
+    if ($machineClass -eq 'CLOUD') {
+        $appTip = 'Cloud: confirme Yubico Auth, YubiKey CLI, VirtualBox e apps padrao'
+    }
+    $extraReq = @()
+    if ($null -ne $UserObj) {
+        if ($UserObj.PSObject.Properties['BeyondTrust'] -and -not [string]::IsNullOrWhiteSpace($UserObj.BeyondTrust)) {
+            $extraReq += ('BT: ' + $UserObj.BeyondTrust)
+        }
+        if ($UserObj.PSObject.Properties['PacoteOffice'] -and -not [string]::IsNullOrWhiteSpace($UserObj.PacoteOffice)) {
+            $extraReq += ('Office: ' + $UserObj.PacoteOffice)
+        }
+        if ($UserObj.PSObject.Properties['WebAgent'] -and -not [string]::IsNullOrWhiteSpace($UserObj.WebAgent)) {
+            $extraReq += ('WebAgent: ' + $UserObj.WebAgent)
+        }
+    }
+    if ($extraReq.Count -gt 0) {
+        $appTip = 'Planilha -> ' + ($extraReq -join ' | ')
+    }
+
+    $startupTip = 'Confira programas que iniciam com o Windows'
+    if ($machineClass -eq 'CLOUD') {
+        $startupTip = 'Cloud: confirme VBoxTray e agentes de seguranca ativos'
+    }
+
+    return @(
+        [PSCustomObject]@{ Id = 1;  Title = 'Apps Instalados (Configuracoes)';    Tip = $appTip;                                               Target = 'ms-settings:appsfeatures';   Opened = $false; Checked = $false }
+        [PSCustomObject]@{ Id = 2;  Title = 'Programas e Recursos (Painel Win32)'; Tip = 'Visao classica de instalacoes (Office, BeyondTrust, drivers)'; Target = 'appwiz.cpl';                 Opened = $false; Checked = $false }
+        [PSCustomObject]@{ Id = 3;  Title = 'Sistema / Sobre (Windows e Serial)'; Tip = 'Confirme Windows 11 Pro, versao ' + $displayVersion + ' e hostname ' + $hostname; Target = 'ms-settings:about'; Opened = $false; Checked = $false }
+        [PSCustomObject]@{ Id = 4;  Title = 'Windows Update';                      Tip = 'Verifique se nao ha atualizacoes criticas ou reinicio pendente'; Target = 'ms-settings:windowsupdate'; Opened = $false; Checked = $false }
+        [PSCustomObject]@{ Id = 5;  Title = 'Aplicativos de Inicializacao';        Tip = $startupTip;                                           Target = 'ms-settings:startupapps';    Opened = $false; Checked = $false }
+        [PSCustomObject]@{ Id = 6;  Title = 'Impressoras e Scanners';              Tip = 'Confirme CloudPrinter ou impressoras solicitadas';    Target = 'ms-settings:printers';       Opened = $false; Checked = $false }
+        [PSCustomObject]@{ Id = 7;  Title = 'Aplicativos Padrao (Navegador/PDF)';  Tip = 'Confirme Chrome / Adobe como padrao se necessario';   Target = 'ms-settings:defaultapps';    Opened = $false; Checked = $false }
+        [PSCustomObject]@{ Id = 8;  Title = 'Conta Corporativa (AD / Entra ID)';   Tip = 'Confirme vinculo corporativo (' + $joinStatus + ')';  Target = 'ms-settings:workplace';      Opened = $false; Checked = $false }
+        [PSCustomObject]@{ Id = 9;  Title = 'Gerenciador de Dispositivos';         Tip = 'Confira se nao ha driver com alerta amarelo';         Target = 'devmgmt.msc';                Opened = $false; Checked = $false }
+        [PSCustomObject]@{ Id = 10; Title = 'Servicos do Windows';                 Tip = 'Verifique CrowdStrike, KACE, BeyondTrust e agentes';  Target = 'services.msc';               Opened = $false; Checked = $false }
+    )
+}
+
+function Open-FieldChecklistItem {
+    param([string]$Target)
+    try {
+        Start-Process -FilePath $Target -ErrorAction Stop | Out-Null
+        return $true
+    } catch {
+        try {
+            if ($Target -like 'ms-settings:*') {
+                Start-Process -FilePath 'explorer.exe' -ArgumentList $Target -ErrorAction Stop | Out-Null
+                return $true
+            } elseif ($Target -like '*.cpl' -or $Target -like '*.msc') {
+                Start-Process -FilePath 'mmc.exe' -ArgumentList $Target -ErrorAction Stop | Out-Null
+                return $true
+            }
+        } catch {}
+        return $false
+    }
+}
+
+function Save-ChecklistSnapshot {
+    param([object[]]$Items, [object]$UserObj, [object]$CheckObj)
+    $script:ChecklistResults.Clear()
+    foreach ($it in $Items) {
+        $openedText = if ($it.Opened) { 'aberto' } else { 'nao aberto' }
+        $script:ChecklistResults.Add([PSCustomObject]@{
+            Title      = $it.Title
+            Checked    = [bool]$it.Checked
+            OpenedText = $openedText
+        }) | Out-Null
+    }
+    Build-ReportLines -UserObj $UserObj -CheckObj $CheckObj
+}
+
+function Show-FieldChecklistConsole {
+    param([object]$UserObj, [object]$CheckObj)
+    $items = @(Get-FieldChecklistItems -UserObj $UserObj)
+    try { Clear-Host } catch {}
+    Write-Host ''
+    Write-GradientLine -Text ('  ' + $script:G_STAR + ' BATFASTDB4  -  Checklist Humano (Field)') -FallbackColor Cyan -Bold
+    Write-Host ''
+    foreach ($it in $items) {
+        Write-Host ('  [' + $it.Id + '/' + $items.Count + '] ' + $it.Title) -ForegroundColor Cyan
+        Write-Host ('        ' + $it.Tip) -ForegroundColor Gray
+        $op = (Read-Host '        Abrir agora? [S=Abrir / Enter=Pular]').Trim()
+        if ($op -match '^(?i)(s|sim|y|yes)$') {
+            $okOpen = Open-FieldChecklistItem -Target $it.Target
+            $it.Opened = $okOpen
+        }
+        $chk = (Read-Host '        Item verificado e OK? [S/N]').Trim()
+        if ($chk -match '^(?i)(s|sim|y|yes)$') { $it.Checked = $true }
+        Write-Host ''
+    }
+    Save-ChecklistSnapshot -Items $items -UserObj $UserObj -CheckObj $CheckObj
+    return $items
+}
+
+function Show-FieldChecklistWindow {
+    param([object]$UserObj, [object]$CheckObj)
+    $items = @(Get-FieldChecklistItems -UserObj $UserObj)
+
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+    } catch {
+        return (Show-FieldChecklistConsole -UserObj $UserObj -CheckObj $CheckObj)
+    }
+
+    try {
+        [System.Windows.Forms.Application]::EnableVisualStyles()
+
+        $bgDark    = [System.Drawing.Color]::FromArgb(15, 23, 42)
+        $bgCard    = [System.Drawing.Color]::FromArgb(30, 41, 59)
+        $bgCardHi  = [System.Drawing.Color]::FromArgb(22, 54, 78)
+        $bgWarn    = [System.Drawing.Color]::FromArgb(69, 26, 3)
+        $fgLight   = [System.Drawing.Color]::FromArgb(241, 245, 249)
+        $fgMuted   = [System.Drawing.Color]::FromArgb(148, 163, 184)
+        $accent    = [System.Drawing.Color]::FromArgb(14, 165, 233)
+        $greenOk   = [System.Drawing.Color]::FromArgb(16, 185, 129)
+        $amberWarn = [System.Drawing.Color]::FromArgb(245, 158, 11)
+        $redAlert  = [System.Drawing.Color]::FromArgb(239, 68, 68)
+
+        $statusColor = switch ($CheckObj.Status) {
+            'LIBERADO' { $greenOk }
+            'DIVERGE'  { $redAlert }
+            'ATENCAO'  { $amberWarn }
+            default    { $accent }
+        }
+        $statusBadge = if ($script:DivergenceOverrideNote) {
+            'DIVERGENCIA CONFIRMADA'
+        } else {
+            $CheckObj.Status
+        }
+
+        $form = New-Object System.Windows.Forms.Form
+        $form.Text = 'BATFASTDB4 - Checklist Humano (Field)'
+        $form.Size = New-Object System.Drawing.Size(560, 680)
+        $form.MinimumSize = New-Object System.Drawing.Size(520, 560)
+        $form.BackColor = $bgDark
+        $form.ForeColor = $fgLight
+        $form.TopMost = $true
+        $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+        $form.StartPosition = 'Manual'
+        $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        $posX = [Math]::Max(10, $wa.Right - $form.Width - 16)
+        $posY = [Math]::Max(10, $wa.Top + 20)
+        $form.Location = New-Object System.Drawing.Point($posX, $posY)
+
+        # Cabecalho
+        $hdrPanel = New-Object System.Windows.Forms.Panel
+        $hdrPanel.Dock = 'Top'
+        $hdrPanel.Height = if ($script:DivergenceOverrideNote) { 104 } else { 78 }
+        $hdrPanel.BackColor = $bgCard
+        $hdrPanel.Padding = New-Object System.Windows.Forms.Padding(12, 8, 12, 8)
+        $form.Controls.Add($hdrPanel)
+
+        $lblTitle = New-Object System.Windows.Forms.Label
+        $lblTitle.Text = 'Checklist Humano - Verificacao Field'
+        $lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+        $lblTitle.ForeColor = $fgLight
+        $lblTitle.Location = New-Object System.Drawing.Point(14, 10)
+        $lblTitle.AutoSize = $true
+        $hdrPanel.Controls.Add($lblTitle)
+
+        $lblBadge = New-Object System.Windows.Forms.Label
+        $lblBadge.Text = $statusBadge
+        $lblBadge.Font = New-Object System.Drawing.Font('Segoe UI', 8, [System.Drawing.FontStyle]::Bold)
+        $lblBadge.ForeColor = $statusColor
+        $lblBadge.Location = New-Object System.Drawing.Point(345, 14)
+        $lblBadge.Width = 185
+        $lblBadge.TextAlign = 'MiddleRight'
+        $hdrPanel.Controls.Add($lblBadge)
+
+        $lblMeta = New-Object System.Windows.Forms.Label
+        $lblMeta.Text = ('Host: ' + $hostname + '  |  Serial: ' + $serial + '  |  Maq: ' + $machineShortType)
+        $lblMeta.ForeColor = $fgMuted
+        $lblMeta.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
+        $lblMeta.Location = New-Object System.Drawing.Point(15, 36)
+        $lblMeta.Width = 515
+        $hdrPanel.Controls.Add($lblMeta)
+
+        $uSummary = 'Usuario: ' + (Cut-Text $UserObj.Nome 28) + '  |  Esperado: ' + $UserObj.ExpectedType
+        $lblUser = New-Object System.Windows.Forms.Label
+        $lblUser.Text = $uSummary
+        $lblUser.ForeColor = $fgLight
+        $lblUser.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
+        $lblUser.Location = New-Object System.Drawing.Point(15, 55)
+        $lblUser.Width = 515
+        $hdrPanel.Controls.Add($lblUser)
+
+        if ($script:DivergenceOverrideNote) {
+            $lblWarn = New-Object System.Windows.Forms.Label
+            $lblWarn.Text = 'AVISO: Divergencia confirmada manualmente pelo Field. Confira tudo com atencao!'
+            $lblWarn.BackColor = $bgWarn
+            $lblWarn.ForeColor = $amberWarn
+            $lblWarn.Font = New-Object System.Drawing.Font('Segoe UI', 8, [System.Drawing.FontStyle]::Bold)
+            $lblWarn.Location = New-Object System.Drawing.Point(14, 76)
+            $lblWarn.Size = New-Object System.Drawing.Size(514, 21)
+            $lblWarn.TextAlign = 'MiddleLeft'
+            $lblWarn.Padding = New-Object System.Windows.Forms.Padding(6, 0, 0, 0)
+            $hdrPanel.Controls.Add($lblWarn)
+        }
+
+        # Barra de progresso e botao guiado "Abrir 1 por 1"
+        $topCtrl = New-Object System.Windows.Forms.Panel
+        $topCtrl.Dock = 'Top'
+        $topCtrl.Height = 64
+        $topCtrl.BackColor = $bgDark
+        $form.Controls.Add($topCtrl)
+
+        $lblProg = New-Object System.Windows.Forms.Label
+        $lblProg.Text = 'Verificados: 0 / ' + $items.Count
+        $lblProg.ForeColor = $fgLight
+        $lblProg.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+        $lblProg.Location = New-Object System.Drawing.Point(15, 10)
+        $lblProg.AutoSize = $true
+        $topCtrl.Controls.Add($lblProg)
+
+        $progBar = New-Object System.Windows.Forms.ProgressBar
+        $progBar.Location = New-Object System.Drawing.Point(15, 33)
+        $progBar.Size = New-Object System.Drawing.Size(315, 18)
+        $progBar.Minimum = 0
+        $progBar.Maximum = $items.Count
+        $progBar.Value = 0
+        $topCtrl.Controls.Add($progBar)
+
+        $btnNext = New-Object System.Windows.Forms.Button
+        $btnNext.Text = 'Iniciar 1 por 1 (1/' + $items.Count + ')'
+        $btnNext.Location = New-Object System.Drawing.Point(344, 18)
+        $btnNext.Size = New-Object System.Drawing.Size(184, 34)
+        $btnNext.BackColor = $accent
+        $btnNext.ForeColor = [System.Drawing.Color]::White
+        $btnNext.FlatStyle = 'Flat'
+        $btnNext.FlatAppearance.BorderSize = 0
+        $btnNext.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+        $btnNext.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $topCtrl.Controls.Add($btnNext)
+
+        # Rodape
+        $botPanel = New-Object System.Windows.Forms.Panel
+        $botPanel.Dock = 'Bottom'
+        $botPanel.Height = 62
+        $botPanel.BackColor = $bgCard
+        $form.Controls.Add($botPanel)
+
+        $lblSaveMsg = New-Object System.Windows.Forms.Label
+        $lblSaveMsg.Text = 'Dica: clique em "Iniciar 1 por 1" para abrir cada tela e marque OK.'
+        $lblSaveMsg.ForeColor = $fgMuted
+        $lblSaveMsg.Font = New-Object System.Drawing.Font('Segoe UI', 8)
+        $lblSaveMsg.Location = New-Object System.Drawing.Point(14, 7)
+        $lblSaveMsg.Size = New-Object System.Drawing.Size(514, 16)
+        $botPanel.Controls.Add($lblSaveMsg)
+
+        $btnSave = New-Object System.Windows.Forms.Button
+        $btnSave.Text = 'Salvar .txt'
+        $btnSave.Location = New-Object System.Drawing.Point(14, 26)
+        $btnSave.Size = New-Object System.Drawing.Size(130, 28)
+        $btnSave.BackColor = [System.Drawing.Color]::FromArgb(51, 65, 85)
+        $btnSave.ForeColor = $fgLight
+        $btnSave.FlatStyle = 'Flat'
+        $btnSave.FlatAppearance.BorderSize = 0
+        $btnSave.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $botPanel.Controls.Add($btnSave)
+
+        $btnClose = New-Object System.Windows.Forms.Button
+        $btnClose.Text = 'Concluir Checklist'
+        $btnClose.Location = New-Object System.Drawing.Point(344, 26)
+        $btnClose.Size = New-Object System.Drawing.Size(184, 28)
+        $btnClose.BackColor = $greenOk
+        $btnClose.ForeColor = [System.Drawing.Color]::White
+        $btnClose.FlatStyle = 'Flat'
+        $btnClose.FlatAppearance.BorderSize = 0
+        $btnClose.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+        $btnClose.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $botPanel.Controls.Add($btnClose)
+
+        # Lista rolavel dos itens
+        $listPanel = New-Object System.Windows.Forms.Panel
+        $listPanel.Dock = 'Fill'
+        $listPanel.AutoScroll = $true
+        $listPanel.BackColor = $bgDark
+        $listPanel.Padding = New-Object System.Windows.Forms.Padding(12, 4, 12, 8)
+        $form.Controls.Add($listPanel)
+        $listPanel.BringToFront()
+
+        $rowState = New-Object 'System.Collections.Generic.List[object]'
+        $script:CurrentStepIdx = 0
+
+        $refreshProgress = {
+            $doneCount = 0
+            for ($k = 0; $k -lt $items.Count; $k++) {
+                if ($items[$k].Checked) { $doneCount++ }
+                $st = $rowState[$k]
+                if ($items[$k].Checked) {
+                    $st.Panel.BackColor = [System.Drawing.Color]::FromArgb(16, 48, 38)
+                } elseif ($k -eq $script:CurrentStepIdx -and $items[$k].Opened) {
+                    $st.Panel.BackColor = $bgCardHi
+                } else {
+                    $st.Panel.BackColor = $bgCard
+                }
+            }
+            $progBar.Value = $doneCount
+            $lblProg.Text = 'Verificados: ' + $doneCount + ' / ' + $items.Count
+
+            $nextIdx = -1
+            for ($k = 0; $k -lt $items.Count; $k++) {
+                if (-not $items[$k].Opened) { $nextIdx = $k; break }
+            }
+            if ($nextIdx -ge 0) {
+                if ($nextIdx -eq 0) {
+                    $btnNext.Text = 'Iniciar 1 por 1 (1/' + $items.Count + ')'
+                } else {
+                    $btnNext.Text = 'Abrir proximo (' + ($nextIdx + 1) + '/' + $items.Count + ')'
+                }
+                $btnNext.BackColor = $accent
+            } else {
+                $btnNext.Text = 'Todos ja abertos!'
+                $btnNext.BackColor = [System.Drawing.Color]::FromArgb(71, 85, 105)
+            }
+        }
+
+        $yPos = 4
+        for ($i = 0; $i -lt $items.Count; $i++) {
+            $idx = $i
+            $item = $items[$idx]
+
+            $card = New-Object System.Windows.Forms.Panel
+            $card.Location = New-Object System.Drawing.Point(12, $yPos)
+            $card.Size = New-Object System.Drawing.Size(506, 56)
+            $card.BackColor = $bgCard
+            $listPanel.Controls.Add($card)
+
+            $chk = New-Object System.Windows.Forms.CheckBox
+            $chk.Text = ($item.Id.ToString() + '. ' + $item.Title)
+            $chk.Location = New-Object System.Drawing.Point(10, 6)
+            $chk.Size = New-Object System.Drawing.Size(400, 22)
+            $chk.ForeColor = $fgLight
+            $chk.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+            $chk.Tag = $idx
+            $chk.Add_CheckedChanged({
+                param($sender, $e)
+                $ti = [int]$sender.Tag
+                $items[$ti].Checked = $sender.Checked
+                & $refreshProgress
+            })
+            $card.Controls.Add($chk)
+
+            $lblTip = New-Object System.Windows.Forms.Label
+            $lblTip.Text = Cut-Text $item.Tip 68
+            $lblTip.Location = New-Object System.Drawing.Point(28, 30)
+            $lblTip.Size = New-Object System.Drawing.Size(385, 19)
+            $lblTip.ForeColor = $fgMuted
+            $lblTip.Font = New-Object System.Drawing.Font('Segoe UI', 7.8)
+            $card.Controls.Add($lblTip)
+
+            $btnOpen = New-Object System.Windows.Forms.Button
+            $btnOpen.Text = 'Abrir'
+            $btnOpen.Location = New-Object System.Drawing.Point(420, 14)
+            $btnOpen.Size = New-Object System.Drawing.Size(74, 28)
+            $btnOpen.BackColor = [System.Drawing.Color]::FromArgb(51, 65, 85)
+            $btnOpen.ForeColor = $fgLight
+            $btnOpen.FlatStyle = 'Flat'
+            $btnOpen.FlatAppearance.BorderSize = 0
+            $btnOpen.Cursor = [System.Windows.Forms.Cursors]::Hand
+            $btnOpen.Tag = $idx
+            $btnOpen.Add_Click({
+                param($sender, $e)
+                $ti = [int]$sender.Tag
+                $okOpen = Open-FieldChecklistItem -Target $items[$ti].Target
+                $items[$ti].Opened = $true
+                $script:CurrentStepIdx = $ti
+                if ($okOpen) {
+                    $sender.Text = 'Aberto'
+                    $sender.BackColor = [System.Drawing.Color]::FromArgb(2, 132, 199)
+                    $lblSaveMsg.Text = 'Aberto: ' + $items[$ti].Title + '. Verifique e marque a caixa.'
+                    $lblSaveMsg.ForeColor = $accent
+                } else {
+                    $lblSaveMsg.Text = 'Nao foi possivel abrir "' + $items[$ti].Target + '" automaticamente.'
+                    $lblSaveMsg.ForeColor = $amberWarn
+                }
+                & $refreshProgress
+            })
+            $card.Controls.Add($btnOpen)
+
+            $rowState.Add([PSCustomObject]@{ Panel = $card; Check = $chk; Btn = $btnOpen }) | Out-Null
+            $yPos += 62
+        }
+
+        $btnNext.Add_Click({
+            $nextIdx = -1
+            for ($k = 0; $k -lt $items.Count; $k++) {
+                if (-not $items[$k].Opened) { $nextIdx = $k; break }
+            }
+            if ($nextIdx -lt 0) {
+                $lblSaveMsg.Text = 'Todos os itens ja foram abertos. Marque os OK e conclua.'
+                $lblSaveMsg.ForeColor = $greenOk
+                return
+            }
+            $it = $items[$nextIdx]
+            $okOpen = Open-FieldChecklistItem -Target $it.Target
+            $it.Opened = $true
+            $script:CurrentStepIdx = $nextIdx
+            $st = $rowState[$nextIdx]
+            $listPanel.ScrollControlIntoView($st.Panel)
+            if ($okOpen) {
+                $st.Btn.Text = 'Aberto'
+                $st.Btn.BackColor = [System.Drawing.Color]::FromArgb(2, 132, 199)
+                $lblSaveMsg.Text = ('[' + ($nextIdx + 1) + '/' + $items.Count + '] Aberto: ' + $it.Title)
+                $lblSaveMsg.ForeColor = $accent
+            } else {
+                $lblSaveMsg.Text = 'Nao foi possivel abrir "' + $it.Target + '" automaticamente.'
+                $lblSaveMsg.ForeColor = $amberWarn
+            }
+            & $refreshProgress
+        })
+
+        $btnSave.Add_Click({
+            Save-ChecklistSnapshot -Items $items -UserObj $UserObj -CheckObj $CheckObj
+            $msg = Save-ReportTxt
+            $lblSaveMsg.Text = Cut-Text $msg 76
+            $lblSaveMsg.ForeColor = $greenOk
+        })
+
+        $btnClose.Add_Click({
+            $unchecked = @($items | Where-Object { -not $_.Checked }).Count
+            if ($unchecked -gt 0) {
+                $res = [System.Windows.Forms.MessageBox]::Show(
+                    ('Ainda existem ' + $unchecked + ' item(ns) sem marcar no checklist.' + [Environment]::NewLine + 'Deseja concluir mesmo assim?'),
+                    'Checklist Humano - Confirmacao',
+                    [System.Windows.Forms.MessageBoxButtons]::YesNo,
+                    [System.Windows.Forms.MessageBoxIcon]::Warning
+                )
+                if ($res -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+            }
+            $form.Close()
+        })
+
+        & $refreshProgress
+        [void]$form.ShowDialog()
+        $form.Dispose()
+    } catch {
+        return (Show-FieldChecklistConsole -UserObj $UserObj -CheckObj $CheckObj)
+    }
+
+    Save-ChecklistSnapshot -Items $items -UserObj $UserObj -CheckObj $CheckObj
+    return $items
+}
+
+# ==============================================================================
+# 14. FLUXO PRINCIPAL (DIVERGENCIA -> DASHBOARD -> CHECKLIST HUMANO FIELD)
 # ==============================================================================
 $currentUserInfo = Request-UserInfo -AutoAcceptClipboard $true
 $currentCheck    = Compute-DeliveryCheck -UserObj $currentUserInfo
 Build-ReportLines -UserObj $currentUserInfo -CheckObj $currentCheck
 
-if ($currentCheck.ShouldBeep) {
-    try {
-        [Console]::Beep(620, 180)
-        [Console]::Beep(420, 220)
-    } catch {}
-}
-
-$statusMsg = ''
 while ($true) {
-    Show-Dashboard -UserObj $currentUserInfo -CheckObj $currentCheck -StatusMessage $statusMsg
-    $statusMsg = ''
-    $choice = Read-Host '  Opcao'
-    if ([string]::IsNullOrWhiteSpace($choice) -or $choice -match '^(x|q|n|sair)$') {
-        break
-    } elseif ($choice -match '^(l|log|ver)$') {
-        try { Clear-Host } catch {}
-        foreach ($ln in $script:ReportLines) {
-            if ($ln -match '^\|\s*(VEREDITO|ENTREGA|RESUMO)') { Write-Host $ln -ForegroundColor $currentCheck.Fallback }
-            elseif ($ln -match '^===') { Write-Host $ln -ForegroundColor DarkGray }
-            elseif ($ln -match '^\s+[0-5]\.\s+') { Write-Host $ln -ForegroundColor White }
-            elseif ($ln -match '^\s+\[SIM\]') { Write-Host $ln -ForegroundColor Cyan }
-            elseif ($ln -match '^\s+\[ATIVO') { Write-Host $ln -ForegroundColor Green }
-            elseif ($ln -match '^\s+\[DESATIVADO') { Write-Host $ln -ForegroundColor DarkYellow }
-            else { Write-Host $ln -ForegroundColor Gray }
-        }
+    $gate = Confirm-DivergenceIfNeeded -UserObj $currentUserInfo -CheckObj $currentCheck
+    if ($gate -eq 'ABORT') {
         Write-Host ''
-        [void](Read-Host '  Pressione Enter para voltar ao dashboard')
-    } elseif ($choice -match '^(s|sim|y|salvar)$') {
-        $statusMsg = Save-ReportTxt
-    } elseif ($choice -match '^(u|usr|usuario|trocar)$') {
+        Write-VtOrColor ('  ' + (ConvertTo-Ansi 'Processo encerrado por divergencia (nao confirmado).' 'Red')) Red
+        exit 2
+    } elseif ($gate -eq 'CHANGE_USER') {
         $currentUserInfo = Request-UserInfo -AutoAcceptClipboard $false
         $currentCheck    = Compute-DeliveryCheck -UserObj $currentUserInfo
         Build-ReportLines -UserObj $currentUserInfo -CheckObj $currentCheck
-        if ($currentCheck.ShouldBeep) {
-            try {
-                [Console]::Beep(620, 180)
-                [Console]::Beep(420, 220)
-            } catch {}
+        continue
+    }
+    break
+}
+
+$openChecklistAtEnd = $false
+$statusMsg = if ($script:DivergenceOverrideNote) { 'Divergencia confirmada manualmente. Confira no Checklist Field!' } else { '' }
+while ($true) {
+    Show-Dashboard -UserObj $currentUserInfo -CheckObj $currentCheck -StatusMessage $statusMsg
+    $statusMsg = ''
+    $choice = Read-Host '  Opcao (Enter/C = Checklist Field)'
+    if ([string]::IsNullOrWhiteSpace($choice) -or $choice -match '^(?i)(c|check|checklist)$') {
+        $openChecklistAtEnd = $true
+        break
+    } elseif ($choice -match '^(?i)(x|q|n|sair)$') {
+        break
+    } elseif ($choice -match '^(?i)(l|log|ver)$') {
+        Show-ReportViewer -CheckObj $currentCheck
+    } elseif ($choice -match '^(?i)(s|sim|y|salvar)$') {
+        $statusMsg = Save-ReportTxt
+    } elseif ($choice -match '^(?i)(u|usr|usuario|trocar)$') {
+        $abortFromSwitch = $false
+        while ($true) {
+            $currentUserInfo = Request-UserInfo -AutoAcceptClipboard $false
+            $currentCheck    = Compute-DeliveryCheck -UserObj $currentUserInfo
+            $script:DivergenceOverrideNote = ''
+            $script:ChecklistResults.Clear()
+            Build-ReportLines -UserObj $currentUserInfo -CheckObj $currentCheck
+            $gate2 = Confirm-DivergenceIfNeeded -UserObj $currentUserInfo -CheckObj $currentCheck
+            if ($gate2 -eq 'ABORT') {
+                $abortFromSwitch = $true
+                break
+            } elseif ($gate2 -eq 'CHANGE_USER') {
+                continue
+            }
+            break
+        }
+        if ($abortFromSwitch) {
+            Write-Host ''
+            Write-VtOrColor ('  ' + (ConvertTo-Ansi 'Processo encerrado por divergencia (nao confirmado).' 'Red')) Red
+            exit 2
+        } elseif ($script:DivergenceOverrideNote) {
+            $statusMsg = 'Divergencia confirmada manualmente. Confira no Checklist Field!'
         }
     } else {
-        $statusMsg = 'Opcao invalida. Use L, S, U ou Enter.'
+        $statusMsg = 'Opcao invalida. Use L, S, U, C/Enter (Checklist) ou Q (Sair).'
+    }
+}
+
+if ($openChecklistAtEnd) {
+    $doneItems = @(Show-FieldChecklistWindow -UserObj $currentUserInfo -CheckObj $currentCheck)
+    $okCount = @($doneItems | Where-Object { $_.Checked }).Count
+    try { Clear-Host } catch {}
+    Write-Host ''
+    Write-GradientLine -Text ('  ' + $script:G_STAR + ' BATFASTDB4  -  Verificacao Finalizada') -FallbackColor Cyan -Bold
+    Write-Host ''
+    Write-VtOrColor (Get-BoxTop 'Resumo da verificacao humana (Field)' 74 'Border' 'White') Cyan
+    Write-VtOrColor (Get-BoxLine ('  Checklist marcado : ' + $okCount + ' / ' + $doneItems.Count + ' itens') 74) Gray
+    if ($script:DivergenceOverrideNote) {
+        Write-VtOrColor (Get-BoxLine ('  Divergencia       : ' + (ConvertTo-Ansi 'CONFIRMADA MANUALMENTE' 'Yellow' -Bold)) 74) Yellow
+    } else {
+        Write-VtOrColor (Get-BoxLine ('  Veredito          : ' + $currentCheck.Status) 74) Green
+    }
+    Write-VtOrColor (Get-BoxLine ('  Host / Serial     : ' + $hostname + '  |  ' + $serial) 74) Gray
+    Write-VtOrColor (Get-BoxBot 74) DarkGray
+    Write-Host ''
+    $saveEnd = (Read-Host '  Deseja salvar o relatorio completo (.txt com checklist) no Desktop? [S/N]').Trim()
+    if ($saveEnd -match '^(?i)(s|sim|y|yes)$') {
+        $endMsg = Save-ReportTxt
+        Write-VtOrColor ('  ' + (ConvertTo-Ansi $endMsg 'Green')) Green
+        Start-Sleep -Milliseconds 1200
     }
 }
 

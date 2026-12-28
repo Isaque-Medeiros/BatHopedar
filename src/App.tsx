@@ -41,7 +41,7 @@ const SCRIPTS: ScriptItem[] = [
     href: '/configurar-maquina.bat',
     shortPath: '/config',
     description:
-      'Painel visual em tela cheia (sem rolar o log). Lê a linha da planilha via Ctrl+C (ou C/N manual), compara perfil Cloud/Normal e serial da BIOS e exibe LIBERADO ou DIVERGE na hora, com log [L], salvar .txt [S] e troca de usuário [U].',
+      'Painel visual sem rolar o log. Lê a planilha via Ctrl+C, compara Cloud/Normal e serial da BIOS; em divergência, exibe tudo e pede confirmação (CONFIRMAR). No final, abre um checklist humano flutuante que vai abrindo 1 por 1 Apps, Configurações, Update, Inicialização e Drivers para o Field validar.',
     buttonClass: 'bg-emerald-700 hover:bg-emerald-800 text-white',
   },
 ];
