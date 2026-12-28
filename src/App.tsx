@@ -36,12 +36,12 @@ const SCRIPTS: ScriptItem[] = [
   },
   {
     id: 'configurar',
-    title: 'Configuração automatizada',
+    title: 'Verificador completo (Planilha + Dashboard)',
     fileName: 'configurar-maquina.bat',
     href: '/configurar-maquina.bat',
     shortPath: '/config',
     description:
-      'Cola a linha da planilha e instala BeyondTrust, Office 2013, Visio/Project (opcionais), CloudPrinter e Chrome padrão com retry automático e login único na rede.',
+      'Painel visual em tela cheia (sem rolar o log). Lê a linha da planilha via Ctrl+C (ou C/N manual), compara perfil Cloud/Normal e serial da BIOS e exibe LIBERADO ou DIVERGE na hora, com log [L], salvar .txt [S] e troca de usuário [U].',
     buttonClass: 'bg-emerald-700 hover:bg-emerald-800 text-white',
   },
 ];
