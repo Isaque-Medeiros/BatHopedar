@@ -2087,10 +2087,143 @@ function Request-NetworkLoginOnce {
     return $false
 }
 
+function Get-OfficeLogStatus {
+    param(
+        [string]$LogDir,
+        [string]$LogPrefix,
+        [datetime]$StartedAfter
+    )
+    $result = [PSCustomObject]@{
+        Found         = $false
+        LogPath       = ''
+        LastWriteTime = $null
+        Done          = $false
+        Success       = $false
+        NeedsReboot   = $false
+        ExitCode      = $null
+        Reason        = ''
+    }
+    if ([string]::IsNullOrWhiteSpace($LogDir) -or -not (Test-Path -LiteralPath $LogDir)) { return $result }
+    try {
+        $files = @(Get-ChildItem -LiteralPath $LogDir -Filter ($LogPrefix + '*.txt') -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -ge $StartedAfter.AddSeconds(-5) } |
+            Sort-Object -Property LastWriteTime -Descending)
+        if ($files.Count -eq 0) { return $result }
+
+        $latest = $files[0]
+        $result.Found = $true
+        $result.LogPath = $latest.FullName
+        $result.LastWriteTime = $latest.LastWriteTime
+
+        # Le o final do log com FileShare.ReadWrite para nao travar o setup.exe
+        $fs = [System.IO.File]::Open($latest.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            $maxBytes = 24576
+            if ($fs.Length -gt $maxBytes) {
+                [void]$fs.Seek(-$maxBytes, [System.IO.SeekOrigin]::End)
+            }
+            $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::Default, $true)
+            $tail = $sr.ReadToEnd()
+            $sr.Close()
+        } finally {
+            $fs.Close()
+        }
+
+        if ($tail -match '(?i)(Return code\s*[:=]\s*|Setup exit code\s*[:=]\s*|exit code\s*[:=]\s*)(0|3010|1641)\b') {
+            $ec = [int]$Matches[2]
+            $result.Done = $true
+            $result.Success = $true
+            $result.ExitCode = $ec
+            $result.NeedsReboot = ($ec -eq 3010 -or $ec -eq 1641)
+            $result.Reason = ('codigo ' + $ec + ' no log')
+            return $result
+        }
+        if ($tail -match '(?i)(Catalyst execution finished|Successfully installed product|Final status\s*:\s*Success|Exiting setup|Setup completed successfully|Stop:.*Catalyst)') {
+            $result.Done = $true
+            $result.Success = $true
+            if ($tail -match '(?i)(reboot is required|3010|restart required|reinicializa)') {
+                $result.NeedsReboot = $true
+                $result.ExitCode = 3010
+            } else {
+                $result.ExitCode = 0
+            }
+            $result.Reason = 'fim confirmado no log do Office'
+            return $result
+        }
+    } catch {}
+    return $result
+}
+
+function Test-OfficeProductPresent {
+    param([string[]]$ExeCandidates, [string]$RegNamePattern)
+    $exeOk = $false
+    foreach ($ep in $ExeCandidates) {
+        if (-not [string]::IsNullOrWhiteSpace($ep) -and (Test-Path -LiteralPath $ep)) {
+            $exeOk = $true
+            break
+        }
+    }
+    if (-not $exeOk) { return $false }
+    foreach ($regPath in @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    )) {
+        $hit = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue |
+            Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_.DisplayName) -and [string]$_.DisplayName -match $RegNamePattern } |
+            Select-Object -First 1
+        if ($null -ne $hit) { return $true }
+    }
+    return $false
+}
+
+function Stop-StuckOfficeSetup {
+    param([System.Diagnostics.Process]$MainProc, [datetime]$StartedAfter)
+    try {
+        if ($null -ne $MainProc -and -not $MainProc.HasExited) {
+            & taskkill.exe /f /pid $MainProc.Id /t >$null 2>&1
+        }
+    } catch {}
+    # Encerra apenas ose.exe / setup.exe residuais iniciados apos o inicio desta etapa
+    try {
+        foreach ($pn in @('ose', 'DW20', 'dwwin')) {
+            foreach ($p in @(Get-Process -Name $pn -ErrorAction SilentlyContinue)) {
+                try {
+                    if ($p.StartTime -ge $StartedAfter.AddSeconds(-5)) {
+                        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+                    }
+                } catch {
+                    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    } catch {}
+    Start-Sleep -Seconds 1
+}
+
 function Invoke-InstallerWithRetry {
-    param([string]$Label, [string]$FilePath, [string]$ArgumentList, [string]$WorkingDirectory = '', [bool]$ShowTimer = $false)
+    param(
+        [string]$Label,
+        [string]$FilePath,
+        [string]$ArgumentList,
+        [string]$WorkingDirectory = '',
+        [bool]$ShowTimer = $false,
+        [string]$OfficeLogDir = '',
+        [string]$OfficeLogPrefix = '',
+        [string[]]$OfficeExeCandidates = @(),
+        [string]$OfficeRegPattern = ''
+    )
+    $isOfficeWatch = (-not [string]::IsNullOrWhiteSpace($OfficeLogDir) -and -not [string]::IsNullOrWhiteSpace($OfficeLogPrefix))
     for ($try = 1; $try -le $MaxRetries; $try++) {
         Write-InfoLog ('  [' + $Label + '] Tentativa ' + $try + '/' + $MaxRetries + '...') Cyan
+        $attemptStart = Get-Date
+        $exitedEarly = $false
+        $earlyExitCode = 0
+        $earlyReason = ''
+        $wasPresentBefore = $false
+        if ($isOfficeWatch -and $OfficeExeCandidates.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($OfficeRegPattern)) {
+            $wasPresentBefore = Test-OfficeProductPresent -ExeCandidates $OfficeExeCandidates -RegNamePattern $OfficeRegPattern
+        }
+
         try {
             $spArgs = @{ FilePath = $FilePath; PassThru = $true }
             if (-not [string]::IsNullOrWhiteSpace($ArgumentList)) { $spArgs['ArgumentList'] = $ArgumentList }
@@ -2098,16 +2231,85 @@ function Invoke-InstallerWithRetry {
             $proc = Start-Process @spArgs
             if ($ShowTimer) {
                 $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                $doneDetectedAt = $null
+                $detectedCode = 0
+                $detectedReason = ''
+                $lastPollAt = -5
+                $lastMsiCpu = -1.0
+                $msiIdleSince = $null
+
                 while (-not $proc.HasExited) {
-                    Write-Host ("`r  [" + $Label + '] Instalando silenciosamente... [' + $sw.Elapsed.ToString('mm\:ss') + ']   ') -NoNewline -ForegroundColor DarkCyan
+                    $elapsedSec = [int][Math]::Floor($sw.Elapsed.TotalSeconds)
+                    $statusTxt = 'Instalando silenciosamente...'
+
+                    if ($isOfficeWatch -and (($elapsedSec - $lastPollAt) -ge 3)) {
+                        $lastPollAt = $elapsedSec
+                        $logSt = Get-OfficeLogStatus -LogDir $OfficeLogDir -LogPrefix $OfficeLogPrefix -StartedAfter $attemptStart
+
+                        if ($logSt.Done) {
+                            if ($null -eq $doneDetectedAt) {
+                                $doneDetectedAt = Get-Date
+                                $detectedCode = if ($null -ne $logSt.ExitCode) { [int]$logSt.ExitCode } else { 0 }
+                                $detectedReason = $logSt.Reason
+                            }
+                        } elseif (-not $wasPresentBefore -and $elapsedSec -ge 45 -and $OfficeExeCandidates.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($OfficeRegPattern)) {
+                            $nowPresent = Test-OfficeProductPresent -ExeCandidates $OfficeExeCandidates -RegNamePattern $OfficeRegPattern
+                            $logQuietSec = if ($null -ne $logSt.LastWriteTime) { ((Get-Date) - $logSt.LastWriteTime).TotalSeconds } else { 0 }
+                            if ($nowPresent -and ($logQuietSec -ge 30 -or -not $logSt.Found)) {
+                                # Confirma que nenhum msiexec esta usando CPU ativamente
+                                $msiCpuNow = 0.0
+                                foreach ($mp in @(Get-Process -Name 'msiexec' -ErrorAction SilentlyContinue)) {
+                                    try { $msiCpuNow += [double]$mp.CPU } catch {}
+                                }
+                                if ([Math]::Abs($msiCpuNow - $lastMsiCpu) -lt 0.2) {
+                                    if ($null -eq $msiIdleSince) { $msiIdleSince = Get-Date }
+                                } else {
+                                    $msiIdleSince = $null
+                                }
+                                $lastMsiCpu = $msiCpuNow
+                                if ($null -ne $msiIdleSince -and ((Get-Date) - $msiIdleSince).TotalSeconds -ge 15) {
+                                    if ($null -eq $doneDetectedAt) {
+                                        $doneDetectedAt = Get-Date
+                                        $detectedCode = 0
+                                        $detectedReason = 'app detectado e log inativo'
+                                    }
+                                }
+                            } else {
+                                $msiIdleSince = $null
+                            }
+                        }
+                    }
+
+                    if ($null -ne $doneDetectedAt) {
+                        $graceLeft = 10 - [int][Math]::Floor(((Get-Date) - $doneDetectedAt).TotalSeconds)
+                        if ($graceLeft -le 0) {
+                            $exitedEarly = $true
+                            $earlyExitCode = $detectedCode
+                            $earlyReason = $detectedReason
+                            Write-Host ''
+                            Write-InfoLog ('  [OK] ' + $Label + ' finalizado (' + $earlyReason + '). Liberando processo residual...') Green
+                            Stop-StuckOfficeSetup -MainProc $proc -StartedAfter $attemptStart
+                            break
+                        }
+                        $statusTxt = ('Concluido! Liberando em ' + $graceLeft + 's...')
+                    }
+
+                    Write-Host ("`r  [" + $Label + '] ' + $statusTxt + ' [' + $sw.Elapsed.ToString('mm\:ss') + ']      ') -NoNewline -ForegroundColor DarkCyan
                     Start-Sleep -Seconds 1
                     try { $proc.Refresh() } catch {}
                 }
                 $sw.Stop(); Write-Host ''
                 $script:InstallLogLines.Add('[' + (Get-Date).ToString('HH:mm:ss') + ']   [' + $Label + '] Duracao: ' + $sw.Elapsed.ToString('mm\:ss')) | Out-Null
-            } else { $proc.WaitForExit() }
-            try { $proc.WaitForExit() } catch {}
-            $code = if ($null -ne $proc.ExitCode) { [int]$proc.ExitCode } else { -1 }
+            } else {
+                $proc.WaitForExit()
+            }
+
+            if ($exitedEarly) {
+                $code = $earlyExitCode
+            } else {
+                try { $proc.WaitForExit() } catch {}
+                $code = if ($null -ne $proc.ExitCode) { [int]$proc.ExitCode } else { -1 }
+            }
         } catch {
             $code = -1
             Write-InfoLog ('  [ERRO] Excecao ao executar ' + $Label + ': ' + $_.Exception.Message) Red
@@ -2172,9 +2374,14 @@ function New-OfficeSilentConfig {
     $display.SetAttribute('SuppressModal', 'yes'); $display.SetAttribute('AcceptEula', 'yes')
     [void]$cfgNode.AppendChild($display)
 
+    $safePid   = ($productId -replace '[^a-zA-Z0-9_-]', '_')
+    $logDir    = $env:TEMP
+    if ([string]::IsNullOrWhiteSpace($logDir) -or -not (Test-Path -LiteralPath $logDir)) { $logDir = Join-Path $env:WINDIR 'Temp' }
+    $logPrefix = ('OfficeSetup_' + $safePid + '_')
+
     $logging = $xmlDoc.CreateElement('Logging')
-    $logging.SetAttribute('Type', 'standard'); $logging.SetAttribute('Path', '%temp%')
-    $logging.SetAttribute('Template', ('OfficeSetup_' + ($productId -replace '[^a-zA-Z0-9_-]', '_') + '(*).txt'))
+    $logging.SetAttribute('Type', 'standard'); $logging.SetAttribute('Path', $logDir)
+    $logging.SetAttribute('Template', ($logPrefix + '(*).txt'))
     [void]$cfgNode.AppendChild($logging)
 
     $sr = $xmlDoc.CreateElement('Setting'); $sr.SetAttribute('Id', 'SETUP_REBOOT'); $sr.SetAttribute('Value', 'Never'); [void]$cfgNode.AppendChild($sr)
@@ -2182,13 +2389,13 @@ function New-OfficeSilentConfig {
 
     $outDir = Join-Path $env:WINDIR 'Temp'
     if (-not (Test-Path -LiteralPath $outDir)) { $outDir = $env:TEMP }
-    $outXml = Join-Path $outDir ('office_silent_' + ($productId -replace '[^a-zA-Z0-9_-]', '_') + '_' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.xml')
+    $outXml = Join-Path $outDir ('office_silent_' + $safePid + '_' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.xml')
 
     $settings = New-Object System.Xml.XmlWriterSettings
     $settings.Encoding = New-Object System.Text.UTF8Encoding($false); $settings.Indent = $true
     $writer = [System.Xml.XmlWriter]::Create($outXml, $settings)
     try { $xmlDoc.Save($writer) } finally { $writer.Close() }
-    return [PSCustomObject]@{ XmlPath = $outXml; ProductId = $productId }
+    return [PSCustomObject]@{ XmlPath = $outXml; ProductId = $productId; LogDir = $logDir; LogPrefix = $logPrefix }
 }
 
 function Invoke-OfficeProductSilent {
@@ -2199,12 +2406,26 @@ function Invoke-OfficeProductSilent {
     }
     $setupDir = Split-Path -Parent $SetupExePath
     $cfg = New-OfficeSilentConfig -SetupExePath $SetupExePath -DefaultProductId $DefaultProductId -HintPattern $HintPattern
+    $pf64 = $env:ProgramFiles
+    $pf86 = ${env:ProgramFiles(x86)}
+    if ($Label -match '(?i)visio') {
+        $exeCands = @((Join-Path $pf64 'Microsoft Office\Office15\VISIO.EXE'), (Join-Path $pf86 'Microsoft Office\Office15\VISIO.EXE'))
+        $regPat = '(?i)Microsoft Visio.*2013'
+    } elseif ($Label -match '(?i)project') {
+        $exeCands = @((Join-Path $pf64 'Microsoft Office\Office15\WINPROJ.EXE'), (Join-Path $pf86 'Microsoft Office\Office15\WINPROJ.EXE'))
+        $regPat = '(?i)Microsoft Project.*2013'
+    } else {
+        $exeCands = @((Join-Path $pf64 'Microsoft Office\Office15\WINWORD.EXE'), (Join-Path $pf86 'Microsoft Office\Office15\WINWORD.EXE'))
+        $regPat = '(?i)Microsoft Office.*(Standard|Professional).*2013'
+    }
+
     Write-InfoLog ('  [OK] Config silenciosa gerada para Product="' + $cfg.ProductId + '" (AcceptEula=yes, Level=none)') Green
-    Write-InfoLog '  Instalacao em andamento (nao feche a janela - 2 a 8 min)...' Gray
+    Write-InfoLog '  Instalacao em andamento (avanca sozinho assim que o Office concluir)...' Gray
     try {
-        $res = Invoke-InstallerWithRetry -Label $Label -FilePath $SetupExePath -ArgumentList ('/config "' + $cfg.XmlPath + '"') -WorkingDirectory $setupDir -ShowTimer $true
+        $res = Invoke-InstallerWithRetry -Label $Label -FilePath $SetupExePath -ArgumentList ('/config "' + $cfg.XmlPath + '"') -WorkingDirectory $setupDir -ShowTimer $true `
+            -OfficeLogDir $cfg.LogDir -OfficeLogPrefix $cfg.LogPrefix -OfficeExeCandidates $exeCands -OfficeRegPattern $regPat
         if ($res -like 'FALHA*') {
-            Write-InfoLog ('  [DICA] Confira o log em: ' + $env:TEMP + '\OfficeSetup_' + ($cfg.ProductId -replace '[^a-zA-Z0-9_-]', '_') + '(*).txt') DarkYellow
+            Write-InfoLog ('  [DICA] Confira o log em: ' + (Join-Path $cfg.LogDir ($cfg.LogPrefix + '*.txt'))) DarkYellow
         }
         return $res
     } finally {
