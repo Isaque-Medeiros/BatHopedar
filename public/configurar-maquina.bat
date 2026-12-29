@@ -1,21 +1,39 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul 2>&1
-title BATFASTDB4 - Verificador Cloud (25H2) vs Normal (26H2)
+title BATFASTDB4 - Verificador + Instalador + Checklist (Refresh TOTVS)
 
 set "BAT_SELF=%~f0"
-set "TMP_PS1=%TEMP%\verificador_batfastdb4_%RANDOM%_%RANDOM%.ps1"
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$c=[IO.File]::ReadAllText($env:BAT_SELF,[Text.UTF8Encoding]::new($false)); $m='::' + ' __PS1_PAYLOAD_START__'; $i=$c.LastIndexOf($m); if($i -lt 0){Write-Error 'Marcador interno nao encontrado.'; exit 1}; $s=$c.Substring($i+$m.Length); [IO.File]::WriteAllText($env:TMP_PS1,$s,[Text.UTF8Encoding]::new($true))"
+:: Solicita elevacao UAC uma unica vez (necessario para BeyondTrust, Office, Printer e DISM)
+net session >nul 2>&1
+if errorlevel 1 (
+    echo.
+    echo   [INFO] Este script precisa rodar como Administrador.
+    echo   Solicitando permissao do Windows ^(UAC^)...
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath $env:BAT_SELF -Verb RunAs"
+    if errorlevel 1 (
+        echo.
+        echo   [ERRO] Permissao negada. Clique com o botao direito e escolha
+        echo          "Executar como administrador".
+        pause
+        exit /b 1
+    )
+    exit /b 0
+)
+
+set "TMP_PS1=%TEMP%\batfastdb4_completo_%RANDOM%_%RANDOM%.ps1"
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$c=[IO.File]::ReadAllText($env:BAT_SELF,[Text.UTF8Encoding]::new($false)); $m='::' + ' __PS1_ALLINONE_START__'; $i=$c.LastIndexOf($m); if($i -lt 0){Write-Error 'Marcador interno nao encontrado.'; exit 1}; $s=$c.Substring($i+$m.Length); [IO.File]::WriteAllText($env:TMP_PS1,$s,[Text.UTF8Encoding]::new($true))"
 
 if errorlevel 1 (
     echo.
-    echo [ERRO] Nao foi possivel preparar o verificador neste computador.
+    echo   [ERRO] Nao foi possivel preparar o BATFASTDB4 neste computador.
     pause
     exit /b 1
 )
 
-:: -STA garante leitura confiavel da Area de Transferencia (Ctrl+C da planilha)
+:: -STA e obrigatorio para Clipboard, WinForms (Checklist) e UI Automation (Chrome padrao)
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "%TMP_PS1%"
 set "EXIT_CODE=%ERRORLEVEL%"
 
@@ -23,57 +41,83 @@ if exist "%TMP_PS1%" del /q "%TMP_PS1%" >nul 2>&1
 
 exit /b %EXIT_CODE%
 
-:: __PS1_PAYLOAD_START__
+:: __PS1_ALLINONE_START__
 # ==============================================================================
-# BATFASTDB4 - Verificador de Maquina Windows (Cloud 25H2 vs Normal 26H2)
-# Compara automaticamente com o usuario (planilha Ctrl+C ou Cloud/Normal)
-# Visual estilo Gemini CLI | PowerShell 5.1 | Somente leitura | Sem alteracoes
+# BATFASTDB4 - TUDO EM UM (Refresh TOTVS)
+#   1) Verificador Cloud (25H2) vs Normal (26H2) + comparacao com planilha
+#   2) Trava de divergencia (exige CONFIRMAR)
+#   3) Instalacao automatica silenciosa (BeyondTrust, Office/Visio/Project 2013,
+#      CloudPrinter e Google Chrome padrao)
+#   4) Checklist Humano (Field) em janela flutuante + relatorio .txt unificado
+# Compativel com Windows PowerShell 5.1 | Execucao como Administrador
+# Nenhuma senha ou chave e salva no codigo ou em disco.
 # ==============================================================================
 
 # === CONFIG_APPS_START ===
-# Diferencas reais mapeadas a partir dos relatorios Cloud e Normal enviados:
 $AppsExclusivosCloud = @(
     'Yubico Authenticator',
     'YubiKey Manager CLI',
     'Oracle VirtualBox Guest Additions'
 )
 $AppsExclusivosNormal = @(
-    # Nenhum app Win32 exclusivo identificado na maquina Normal comparada
 )
 $StartupExclusivoCloud = @(
     'VBoxTray'
 )
 $StartupExclusivoNormal = @(
-    # Nenhum item de startup exclusivo identificado na maquina Normal comparada
 )
 # === CONFIG_APPS_END ===
+
+# === CONFIG_PATHS_START ===
+$NetworkRoot       = '\\wds-infra'
+$NetworkCheckPath  = '\\wds-infra\Ferramentas_de_Seguranca\REFRESH 2026'
+$OfficeSetupExe    = '\\wds-infra\Ferramentas_de_Seguranca\REFRESH 2026\11 - Office 2013 Standard\Office Standard 2013 with SP1\64 bits\setup.exe'
+$BeyondSourceDir   = '\\wds-infra\Ferramentas_de_Seguranca\REFRESH 2026\BeyondTrust\BeyondTrust\BeyondTrust\Agente Beyond 0909'
+$VisioSetupExe     = '\\wds-infra\Ferramentas_de_Seguranca\REFRESH 2026\Visio\Visio Standard 2013\Visio Standard 2013\setup.exe'
+$ProjectSetupExe   = '\\wds-infra\Ferramentas_de_Seguranca\REFRESH 2026\12 - Project Standard 2013 with SP1\64 bits\setup.exe'
+$PrinterServer     = '\\10.171.59.83'
+$PrinterShareName  = ''   # Vazio = detecta automaticamente via net view (ex: 'CloudPrinter')
+$MaxRetries        = 5
+$RetryWaitSeconds  = 5
+# === CONFIG_PATHS_END ===
 
 $ErrorActionPreference = 'SilentlyContinue'
 try {
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 } catch {}
 
+# Estado global
+$script:ReportLines            = New-Object 'System.Collections.Generic.List[string]'
+$script:InstallLogLines        = New-Object 'System.Collections.Generic.List[string]'
+$script:InstallResults         = New-Object 'System.Collections.Generic.List[object]'
+$script:ChecklistResults       = New-Object 'System.Collections.Generic.List[object]'
+$script:MountedShares          = New-Object 'System.Collections.Generic.List[string]'
+$script:DivergenceOverrideNote = ''
+$script:NetUser                = $null
+$script:NetSecurePass          = $null
+$script:NeedsReboot            = $false
+
 # ==============================================================================
 # MOTOR VISUAL ESTILO GEMINI CLI (ASCII PURO -> ZERO MOJIBAKE + TRUECOLOR ANSI)
 # ==============================================================================
-$script:G_TL    = [string][char]0x256D  # rounded top-left
-$script:G_TR    = [string][char]0x256E  # rounded top-right
-$script:G_BR    = [string][char]0x256F  # rounded bottom-right
-$script:G_BL    = [string][char]0x2570  # rounded bottom-left
-$script:G_H     = [string][char]0x2500  # horizontal line
-$script:G_V     = [string][char]0x2502  # vertical line
-$script:G_FULL  = [string][char]0x2588  # full block
-$script:G_LIGHT = [string][char]0x2591  # light shade
-$script:G_DOT_F = [string][char]0x25CF  # filled circle
-$script:G_DOT_E = [string][char]0x25CB  # empty circle
-$script:G_OK    = [string][char]0x2713  # check mark
-$script:G_FAIL  = [string][char]0x2717  # cross mark
-$script:G_STAR  = [string][char]0x2726  # four-point sparkle
-$script:G_PLAY  = [string][char]0x25B6  # right triangle
-$script:G_MID   = [string][char]0x00B7  # middle dot
-$script:G_CROSS = [string][char]0x253C  # cross
-$script:G_UB    = [string][char]0x2580  # upper half block
-$script:G_LB    = [string][char]0x2584  # lower half block
+$script:G_TL    = [string][char]0x256D
+$script:G_TR    = [string][char]0x256E
+$script:G_BR    = [string][char]0x256F
+$script:G_BL    = [string][char]0x2570
+$script:G_H     = [string][char]0x2500
+$script:G_V     = [string][char]0x2502
+$script:G_FULL  = [string][char]0x2588
+$script:G_LIGHT = [string][char]0x2591
+$script:G_DOT_F = [string][char]0x25CF
+$script:G_DOT_E = [string][char]0x25CB
+$script:G_OK    = [string][char]0x2713
+$script:G_FAIL  = [string][char]0x2717
+$script:G_STAR  = [string][char]0x2726
+$script:G_PLAY  = [string][char]0x25B6
+$script:G_MID   = [string][char]0x00B7
+$script:G_CROSS = [string][char]0x253C
+$script:G_UB    = [string][char]0x2580
+$script:G_LB    = [string][char]0x2584
 
 $script:ESC = [string][char]27
 $script:UseVt = $false
@@ -113,9 +157,6 @@ $script:Palette = @{
     Border  = "$($script:ESC)[38;2;88;104;132m"
     Text    = "$($script:ESC)[38;2;226;232;240m"
     White   = "$($script:ESC)[38;2;248;250;252m"
-    Blue    = "$($script:ESC)[38;2;71;150;227m"
-    Purple  = "$($script:ESC)[38;2;142;120;214m"
-    Pink    = "$($script:ESC)[38;2;195;103;127m"
     Cyan    = "$($script:ESC)[38;2;56;189;248m"
     Green   = "$($script:ESC)[38;2;52;211;153m"
     Yellow  = "$($script:ESC)[38;2;251;191;36m"
@@ -127,12 +168,7 @@ $script:Palette = @{
 }
 
 function ConvertTo-Ansi {
-    param(
-        [string]$Text,
-        [string]$Fg = '',
-        [string]$Bg = '',
-        [switch]$Bold
-    )
+    param([string]$Text, [string]$Fg = '', [string]$Bg = '', [switch]$Bold)
     if (-not $script:UseVt) { return $Text }
     $prefix = ''
     if ($Bold) { $prefix += $script:Palette.Bold }
@@ -165,11 +201,7 @@ function Pad-Visible {
 }
 
 function Write-GradientLine {
-    param(
-        [string]$Text,
-        [ConsoleColor]$FallbackColor = [ConsoleColor]::Cyan,
-        [switch]$Bold
-    )
+    param([string]$Text, [ConsoleColor]$FallbackColor = [ConsoleColor]::Cyan, [switch]$Bold)
     if (-not $script:UseVt -or [string]::IsNullOrEmpty($Text)) {
         Write-Host $Text -ForegroundColor $FallbackColor
         return
@@ -179,10 +211,7 @@ function Write-GradientLine {
     if ($Bold) { [void]$sb.Append($script:Palette.Bold) }
     for ($i = 0; $i -lt $Text.Length; $i++) {
         $ch = $Text[$i]
-        if ($ch -eq ' ') {
-            [void]$sb.Append(' ')
-            continue
-        }
+        if ($ch -eq ' ') { [void]$sb.Append(' '); continue }
         $t = $i / [double]$len
         if ($t -lt 0.5) {
             $u = $t * 2.0
@@ -202,12 +231,8 @@ function Write-GradientLine {
 }
 
 function Get-LogoLines {
-    $F = $script:G_FULL
-    $U = $script:G_UB
-    $L = $script:G_LB
-    $S = $script:G_STAR
-    $C = $script:G_CROSS
-    $H = $script:G_H
+    $F = $script:G_FULL; $U = $script:G_UB; $L = $script:G_LB
+    $S = $script:G_STAR; $C = $script:G_CROSS; $H = $script:G_H
     return @(
         ("   $S   $F$U$U$L $F$U$U$F $U$U$F$U$U $F$U$U$U $F$U$U$F $F$U$U$U $U$U$F$U$U $F$U$U$L $F$U$U$L $F  $F"),
         ("  $H$C$H  $F$U$U$L $F$L$L$F   $F   $F$U$U  $F$L$L$F $U$U$U$F   $F   $F  $F $F$U$U$L $F$L$L$F"),
@@ -219,24 +244,17 @@ function Get-BoxTop {
     param([string]$Title = '', [int]$Width = 74, [string]$BorderKey = 'Border', [string]$TitleKey = 'White')
     $inner = $Width - 2
     if ([string]::IsNullOrEmpty($Title)) {
-        $raw = $script:G_TL + ($script:G_H * $inner) + $script:G_TR
-        return (ConvertTo-Ansi $raw $BorderKey)
+        return (ConvertTo-Ansi ($script:G_TL + ($script:G_H * $inner) + $script:G_TR) $BorderKey)
     }
     $t = ' ' + $Title + ' '
     $rem = [Math]::Max(0, $inner - 1 - $t.Length)
-    $left  = ConvertTo-Ansi ($script:G_TL + $script:G_H) $BorderKey
-    $mid   = ConvertTo-Ansi $t $TitleKey -Bold
-    $right = ConvertTo-Ansi (($script:G_H * $rem) + $script:G_TR) $BorderKey
-    return ($left + $mid + $right)
+    return ((ConvertTo-Ansi ($script:G_TL + $script:G_H) $BorderKey) +
+            (ConvertTo-Ansi $t $TitleKey -Bold) +
+            (ConvertTo-Ansi (($script:G_H * $rem) + $script:G_TR) $BorderKey))
 }
 
 function Get-BoxLine {
-    param(
-        [string]$Content,
-        [int]$Width = 74,
-        [string]$BorderKey = 'Border',
-        [string]$BgKey = ''
-    )
+    param([string]$Content, [int]$Width = 74, [string]$BorderKey = 'Border', [string]$BgKey = '')
     $inner = $Width - 2
     $vis = Get-VisibleLen $Content
     if ($vis -gt $inner) {
@@ -256,17 +274,13 @@ function Get-BoxLine {
 
 function Get-BoxBot {
     param([int]$Width = 74, [string]$BorderKey = 'Border')
-    $raw = $script:G_BL + ($script:G_H * ($Width - 2)) + $script:G_BR
-    return (ConvertTo-Ansi $raw $BorderKey)
+    return (ConvertTo-Ansi ($script:G_BL + ($script:G_H * ($Width - 2)) + $script:G_BR) $BorderKey)
 }
 
 function Write-VtOrColor {
     param([string]$Line, [ConsoleColor]$FallbackColor = [ConsoleColor]::Gray)
-    if ($script:UseVt) {
-        Write-Host $Line
-    } else {
-        Write-Host ($Line -replace '\x1b\[[0-9;]*m', '') -ForegroundColor $FallbackColor
-    }
+    if ($script:UseVt) { Write-Host $Line }
+    else { Write-Host ($Line -replace '\x1b\[[0-9;]*m', '') -ForegroundColor $FallbackColor }
 }
 
 function Get-MeterBar {
@@ -274,9 +288,7 @@ function Get-MeterBar {
     $safeMax = [Math]::Max(1, $Max)
     $filled = [int][Math]::Round(([Math]::Min($safeMax, [Math]::Max(0, $Current)) / [double]$safeMax) * $BarLen)
     $empty = $BarLen - $filled
-    $fStr = ConvertTo-Ansi ($script:G_FULL * $filled) $FillKey
-    $eStr = ConvertTo-Ansi ($script:G_LIGHT * $empty) $EmptyKey
-    return ($fStr + $eStr)
+    return ((ConvertTo-Ansi ($script:G_FULL * $filled) $FillKey) + (ConvertTo-Ansi ($script:G_LIGHT * $empty) $EmptyKey))
 }
 
 function Show-LogoHeader {
@@ -285,32 +297,84 @@ function Show-LogoHeader {
     foreach ($ln in (Get-LogoLines)) {
         Write-GradientLine -Text $ln -FallbackColor Cyan -Bold
     }
-    $sub = '   Refresh Verifier ' + $script:G_MID + ' Cloud (25H2) vs Normal (26H2) ' + $script:G_MID + ' Somente leitura'
+    $sub = '   Verificador ' + $script:G_MID + ' Instalador ' + $script:G_MID + ' Checklist Field  (Refresh TOTVS)'
     Write-VtOrColor (ConvertTo-Ansi $sub 'Muted') DarkGray
+    Write-Host ''
+}
+
+function Show-InstallBanner {
+    param([int]$Percent = -1, [string]$StepLabel = '')
+    try { Clear-Host } catch {}
+    $hdr = '  ' + $script:G_STAR + ' BATFASTDB4  ' + $script:G_MID + '  Instalacao Automatizada  ' + $script:G_MID + '  Refresh TOTVS'
+    Write-GradientLine -Text $hdr -FallbackColor Cyan -Bold
+    Write-VtOrColor (ConvertTo-Ansi ('  Maquina: ' + $hostname + '  ' + $script:G_MID + '  Serial BIOS: ' + $serial + '  ' + $script:G_MID + '  Admin') 'Muted') DarkGray
+    if ($Percent -ge 0) {
+        $clamped = [Math]::Max(0, [Math]::Min(100, $Percent))
+        $filled = [int][Math]::Floor($clamped / 5)
+        $empty = 20 - $filled
+        $bar = (ConvertTo-Ansi ($script:G_FULL * $filled) 'Cyan') + (ConvertTo-Ansi ($script:G_LIGHT * $empty) 'Muted')
+        Write-VtOrColor ('  Progresso: [' + $bar + '] ' + ($clamped.ToString().PadLeft(3)) + '%  ' + (ConvertTo-Ansi (Cut-Text $StepLabel 36) 'White')) White
+    }
     Write-Host ''
 }
 
 function Write-ScanStep {
     param([string]$Label, [bool]$Done = $true)
     if ($Done) {
-        $icon = ConvertTo-Ansi ('  ' + $script:G_OK + '  ') 'Green' -Bold
-        Write-VtOrColor ($icon + (ConvertTo-Ansi $Label 'Text')) Green
+        Write-VtOrColor ((ConvertTo-Ansi ('  ' + $script:G_OK + '  ') 'Green' -Bold) + (ConvertTo-Ansi $Label 'Text')) Green
     } else {
-        $icon = ConvertTo-Ansi ('  ' + $script:G_DOT_F + '  ') 'Cyan' -Bold
-        Write-VtOrColor ($icon + (ConvertTo-Ansi $Label 'Muted')) Cyan
+        Write-VtOrColor ((ConvertTo-Ansi ('  ' + $script:G_DOT_F + '  ') 'Cyan' -Bold) + (ConvertTo-Ansi $Label 'Muted')) Cyan
+    }
+}
+
+function Write-InfoLog {
+    param([string]$Text = '', [ConsoleColor]$Color = [ConsoleColor]::Gray)
+    Write-Host $Text -ForegroundColor $Color
+    $script:InstallLogLines.Add('[' + (Get-Date).ToString('HH:mm:ss') + '] ' + $Text) | Out-Null
+}
+
+function Add-InstallResult {
+    param([string]$Task, [string]$Status, [string]$Detail)
+    $script:InstallResults.Add([PSCustomObject]@{ Task = $Task; Status = $Status; Detail = $Detail }) | Out-Null
+}
+
+function Read-YesNo {
+    param([string]$Prompt, [bool]$DefaultYes = $false)
+    $hint = if ($DefaultYes) { '[S/n]' } else { '[s/N]' }
+    while ($true) {
+        $ans = (Read-Host ('  ' + $Prompt + ' ' + $hint)).Trim()
+        if ([string]::IsNullOrWhiteSpace($ans)) { return $DefaultYes }
+        if ($ans -match '^(s|sim|y|yes)$') { return $true }
+        if ($ans -match '^(n|nao|no)$') { return $false }
+        Write-Host '  Digite S para Sim ou N para Nao.' -ForegroundColor DarkYellow
+    }
+}
+
+function Test-ColumnYes {
+    param([string]$Value)
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $false }
+    $v = $Value.Trim()
+    $chk = [string][char]0x2713
+    if ($v -eq $chk) { return $true }
+    return ($v -match '(?i)^(s|sim|y|yes|x|ok|true|verdadeiro|1)$|^(instalar|manter|sim\b|yes\b)')
+}
+
+function ConvertFrom-SecureToPlain {
+    param([Security.SecureString]$Secure)
+    if ($null -eq $Secure) { return $null }
+    $ptr = [IntPtr]::Zero
+    try {
+        $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
+        return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
+    } finally {
+        if ($ptr -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
     }
 }
 
 # ==============================================================================
-# UTILITARIOS FORENSES E DE RELATORIO
+# UTILITARIOS FORENSES, RELATORIO E LEITURA DE PLANILHA
 # ==============================================================================
-$script:ReportLines = New-Object 'System.Collections.Generic.List[string]'
-
-function Add-ReportLine {
-    param([string]$Text = '')
-    $script:ReportLines.Add($Text) | Out-Null
-}
-
+function Add-ReportLine    { param([string]$Text = '') $script:ReportLines.Add($Text) | Out-Null }
 function Add-ReportSection {
     param([string]$Title)
     Add-ReportLine ''
@@ -318,11 +382,7 @@ function Add-ReportSection {
     Add-ReportLine ('  ' + $Title)
     Add-ReportLine '========================================================================'
 }
-
-function Add-ReportKV {
-    param([string]$Label, [string]$Value)
-    Add-ReportLine ('  ' + $Label.PadRight(26) + ': ' + $Value)
-}
+function Add-ReportKV { param([string]$Label, [string]$Value) Add-ReportLine ('  ' + $Label.PadRight(26) + ': ' + $Value) }
 
 function Format-DateBR {
     param([object]$DateObj)
@@ -393,11 +453,8 @@ function Get-StartupApprovedMap {
         if ($skip -contains $p.Name) { continue }
         $bytes = $p.Value
         if ($bytes -is [byte[]] -and $bytes.Length -ge 1) {
-            if (([int]$bytes[0] -band 1) -eq 1) {
-                $map[$p.Name.ToLowerInvariant()] = 'DESATIVADO'
-            } else {
-                $map[$p.Name.ToLowerInvariant()] = 'ATIVO'
-            }
+            if (([int]$bytes[0] -band 1) -eq 1) { $map[$p.Name.ToLowerInvariant()] = 'DESATIVADO' }
+            else { $map[$p.Name.ToLowerInvariant()] = 'ATIVO' }
         }
     }
     return $map
@@ -407,18 +464,13 @@ function Get-NormalizedVersionText {
     param([string]$ProductName, [int]$BuildNumber, [string]$OsCaption)
     $base = $ProductName
     if ([string]::IsNullOrWhiteSpace($base)) { $base = $OsCaption }
-    if ($BuildNumber -ge 22000 -and $base -match 'Windows 10') {
-        $base = $base -replace 'Windows 10', 'Windows 11'
-    }
+    if ($BuildNumber -ge 22000 -and $base -match 'Windows 10') { $base = $base -replace 'Windows 10', 'Windows 11' }
     if (-not [string]::IsNullOrWhiteSpace($OsCaption) -and $OsCaption -match 'Windows 11') {
         return ($OsCaption -replace '^Microsoft\s+', '').Trim()
     }
     return $base.Trim()
 }
 
-# ==============================================================================
-# LEITURA DA PLANILHA DO USUARIO (CLIPBOARD TSV + FALLBACK HTML)
-# ==============================================================================
 function Split-TsvRows {
     param([string]$RawText)
     $rows = New-Object 'System.Collections.Generic.List[object]'
@@ -431,39 +483,26 @@ function Split-TsvRows {
         $ch = $RawText[$i]
         if ($inQuotes) {
             if ($ch -eq '"') {
-                if (($i + 1) -lt $len -and $RawText[$i + 1] -eq '"') {
-                    [void]$sb.Append('"')
-                    $i++
-                } else {
-                    $inQuotes = $false
-                }
-            } else {
-                [void]$sb.Append($ch)
-            }
+                if (($i + 1) -lt $len -and $RawText[$i + 1] -eq '"') { [void]$sb.Append('"'); $i++ }
+                else { $inQuotes = $false }
+            } else { [void]$sb.Append($ch) }
         } else {
-            if ($ch -eq '"' -and $sb.Length -eq 0) {
-                $inQuotes = $true
-            } elseif ($ch -eq "`t") {
-                $currentRow.Add($sb.ToString()) | Out-Null
-                [void]$sb.Clear()
-            } elseif ($ch -eq "`r") {
+            if ($ch -eq '"' -and $sb.Length -eq 0) { $inQuotes = $true }
+            elseif ($ch -eq "`t") { $currentRow.Add($sb.ToString()) | Out-Null; [void]$sb.Clear() }
+            elseif ($ch -eq "`r") {
                 if (($i + 1) -lt $len -and $RawText[$i + 1] -eq "`n") { $i++ }
-                $currentRow.Add($sb.ToString()) | Out-Null
-                [void]$sb.Clear()
+                $currentRow.Add($sb.ToString()) | Out-Null; [void]$sb.Clear()
                 $hasAny = $false
                 foreach ($cell in $currentRow) { if (-not [string]::IsNullOrWhiteSpace($cell)) { $hasAny = $true; break } }
                 if ($hasAny) { $rows.Add($currentRow.ToArray()) | Out-Null }
                 $currentRow = New-Object 'System.Collections.Generic.List[string]'
             } elseif ($ch -eq "`n") {
-                $currentRow.Add($sb.ToString()) | Out-Null
-                [void]$sb.Clear()
+                $currentRow.Add($sb.ToString()) | Out-Null; [void]$sb.Clear()
                 $hasAny = $false
                 foreach ($cell in $currentRow) { if (-not [string]::IsNullOrWhiteSpace($cell)) { $hasAny = $true; break } }
                 if ($hasAny) { $rows.Add($currentRow.ToArray()) | Out-Null }
                 $currentRow = New-Object 'System.Collections.Generic.List[string]'
-            } else {
-                [void]$sb.Append($ch)
-            }
+            } else { [void]$sb.Append($ch) }
         }
     }
     if ($sb.Length -gt 0 -or $currentRow.Count -gt 0) {
@@ -505,27 +544,14 @@ function Get-UserProfileFromText {
     return 'INDEFINIDO'
 }
 
-function Get-SpreadsheetUserFromClipboard {
-    $plain = ''
-    try {
-        $plain = Get-Clipboard -Raw -ErrorAction Stop
-    } catch {
-        try {
-            Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
-            $plain = [System.Windows.Forms.Clipboard]::GetText([System.Windows.Forms.TextDataFormat]::UnicodeText)
-        } catch {}
-    }
-
-    $tsvRows = @(Split-TsvRows -RawText $plain)
+function ConvertTo-SpreadsheetUser {
+    param([string]$RawText)
+    if ([string]::IsNullOrWhiteSpace($RawText)) { return $null }
+    $tsvRows = @(Split-TsvRows -RawText $RawText)
     $bestRow = $null
     if ($tsvRows.Count -gt 0) {
         $valid = @($tsvRows | Where-Object { $_.Count -ge 16 })
         if ($valid.Count -ge 1) { $bestRow = $valid[$valid.Count - 1] }
-    }
-    if ($null -eq $bestRow) {
-        $htmlRows = @(Get-ClipboardHtmlRows)
-        $validHtml = @($htmlRows | Where-Object { $_.Count -ge 16 })
-        if ($validHtml.Count -ge 1) { $bestRow = $validHtml[$validHtml.Count - 1] }
     }
     if ($null -eq $bestRow) { return $null }
 
@@ -539,74 +565,115 @@ function Get-SpreadsheetUserFromClipboard {
     $pacoteOffice   = if ($bestRow.Count -gt 20) { $bestRow[20].Trim() } else { '' }
     $webAgent       = if ($bestRow.Count -gt 21) { $bestRow[21].Trim() } else { '' }
     $fieldResp      = if ($bestRow.Count -gt 22) { $bestRow[22].Trim() } else { '' }
-    $expected       = Get-UserProfileFromText -PadraoRaw $padrao
 
     return [PSCustomObject]@{
-        Source         = 'Planilha'
-        Nome           = $nome
-        Email          = $email
-        Padrao         = $padrao
-        Modelo         = $modelo
-        SeriePlanilha  = $seriePlanilha
-        Patrimonio     = $patrimonio
-        BeyondTrust    = $beyondTrust
-        PacoteOffice   = $pacoteOffice
-        WebAgent       = $webAgent
-        FieldResp      = $fieldResp
-        ExpectedType   = $expected
-        ColsCount      = $bestRow.Count
+        Source        = 'Planilha'
+        Nome          = $nome
+        Email         = $email
+        Padrao        = $padrao
+        Modelo        = $modelo
+        SeriePlanilha = $seriePlanilha
+        Patrimonio    = $patrimonio
+        BeyondTrust   = $beyondTrust
+        PacoteOffice  = $pacoteOffice
+        WebAgent      = $webAgent
+        FieldResp     = $fieldResp
+        ExpectedType  = (Get-UserProfileFromText -PadraoRaw $padrao)
+        ColsCount     = $bestRow.Count
     }
+}
+
+function Get-SpreadsheetUserFromClipboard {
+    $plain = ''
+    try {
+        $plain = Get-Clipboard -Raw -ErrorAction Stop
+    } catch {
+        try {
+            Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+            $plain = [System.Windows.Forms.Clipboard]::GetText([System.Windows.Forms.TextDataFormat]::UnicodeText)
+        } catch {}
+    }
+
+    $parsed = ConvertTo-SpreadsheetUser -RawText $plain
+    if ($null -ne $parsed) { return $parsed }
+
+    $htmlRows = @(Get-ClipboardHtmlRows)
+    $validHtml = @($htmlRows | Where-Object { $_.Count -ge 16 })
+    if ($validHtml.Count -ge 1) {
+        $joined = ($validHtml[$validHtml.Count - 1] -join "`t")
+        return (ConvertTo-SpreadsheetUser -RawText $joined)
+    }
+    return $null
 }
 
 function Request-UserInfo {
     param([bool]$AutoAcceptClipboard = $true)
     $user = $null
-
     if ($AutoAcceptClipboard) {
         $autoClip = Get-SpreadsheetUserFromClipboard
-        if ($null -ne $autoClip) {
-            $user = $autoClip
-        }
+        if ($null -ne $autoClip) { $user = $autoClip }
     }
 
-    if ($null -eq $user) {
+    $pasteError = ''
+    while ($null -eq $user) {
         Show-LogoHeader
-        Write-VtOrColor (Get-BoxTop 'Comparar com dados do usuario' 74 'Border' 'Cyan') Cyan
-        Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi 'Opcao 1:' 'White' -Bold) + ' Copie a linha da planilha ' + (ConvertTo-Ansi '(Ctrl+C)' 'Cyan') + ' e aperte ' + (ConvertTo-Ansi '[ENTER]' 'Cyan')) 74) Gray
-        Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi 'Opcao 2:' 'White' -Bold) + ' Escolha rapido:  ' + (ConvertTo-Ansi '[C]' 'Cyan' -Bold) + ' Cloud   ' + (ConvertTo-Ansi '[N]' 'Green' -Bold) + ' Normal   ' + (ConvertTo-Ansi '[S]' 'Muted') + ' So maquina') 74) Gray
+        Write-VtOrColor (Get-BoxTop 'Dados da planilha (ou escolha rapida)' 74 'Border' 'Cyan') Cyan
+        Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi 'Cole a linha da planilha direto aqui' 'White' -Bold) + ' e aperte ' + (ConvertTo-Ansi '[ENTER]' 'Cyan' -Bold)) 74) Gray
+        Write-VtOrColor (Get-BoxLine ('  OU escolha rapido:  ' + (ConvertTo-Ansi '[C]' 'Cyan' -Bold) + ' Cloud   ' + (ConvertTo-Ansi '[N]' 'Green' -Bold) + ' Normal   ' + (ConvertTo-Ansi '[S]' 'Muted') + ' So maquina') 74) Gray
         Write-VtOrColor (Get-BoxBot 74) DarkGray
+        if (-not [string]::IsNullOrWhiteSpace($pasteError)) {
+            Write-Host ''
+            Write-VtOrColor ('  ' + (ConvertTo-Ansi $pasteError 'Yellow')) Yellow
+            $pasteError = ''
+        }
         Write-Host ''
-        $ans = (Read-Host '  Escolha (ENTER = ler planilha, C, N ou S)').Trim()
+        $rawAns = Read-Host '  Cole aqui (ou C / N / S / Enter = ler Ctrl+C)'
+        $ans = if ($null -ne $rawAns) { $rawAns.Trim() } else { '' }
 
         if ($ans -match '^(?i)c(loud)?$') {
             return [PSCustomObject]@{
                 Source = 'Manual'; Nome = 'Nao informado'; Email = 'N/D'; Padrao = 'Cloud'
-                Modelo = 'N/D'; SeriePlanilha = ''; Patrimonio = 'N/D'; ExpectedType = 'CLOUD'; ColsCount = 0
+                Modelo = 'N/D'; SeriePlanilha = ''; Patrimonio = 'N/D'; BeyondTrust = ''; PacoteOffice = ''
+                WebAgent = ''; FieldResp = ''; ExpectedType = 'CLOUD'; ColsCount = 0
             }
         } elseif ($ans -match '^(?i)n(ormal)?$') {
             return [PSCustomObject]@{
                 Source = 'Manual'; Nome = 'Nao informado'; Email = 'N/D'; Padrao = 'Normal'
-                Modelo = 'N/D'; SeriePlanilha = ''; Patrimonio = 'N/D'; ExpectedType = 'NORMAL'; ColsCount = 0
+                Modelo = 'N/D'; SeriePlanilha = ''; Patrimonio = 'N/D'; BeyondTrust = ''; PacoteOffice = ''
+                WebAgent = ''; FieldResp = ''; ExpectedType = 'NORMAL'; ColsCount = 0
             }
         } elseif ($ans -match '^(?i)s(o)?$') {
             return [PSCustomObject]@{
                 Source = 'Consulta'; Nome = '-'; Email = '-'; Padrao = '-'
-                Modelo = '-'; SeriePlanilha = ''; Patrimonio = '-'; ExpectedType = 'NAO_INFORMADO'; ColsCount = 0
+                Modelo = '-'; SeriePlanilha = ''; Patrimonio = '-'; BeyondTrust = ''; PacoteOffice = ''
+                WebAgent = ''; FieldResp = ''; ExpectedType = 'NAO_INFORMADO'; ColsCount = 0
             }
-        } else {
+        } elseif ([string]::IsNullOrWhiteSpace($ans)) {
             $clipNow = Get-SpreadsheetUserFromClipboard
             if ($null -ne $clipNow) {
                 $user = $clipNow
             } else {
                 return [PSCustomObject]@{
                     Source = 'Consulta'; Nome = '-'; Email = '-'; Padrao = '-'
-                    Modelo = '-'; SeriePlanilha = ''; Patrimonio = '-'; ExpectedType = 'NAO_INFORMADO'; ColsCount = 0
+                    Modelo = '-'; SeriePlanilha = ''; Patrimonio = '-'; BeyondTrust = ''; PacoteOffice = ''
+                    WebAgent = ''; FieldResp = ''; ExpectedType = 'NAO_INFORMADO'; ColsCount = 0
+                }
+            }
+        } else {
+            $pastedUser = ConvertTo-SpreadsheetUser -RawText $rawAns
+            if ($null -ne $pastedUser) {
+                $user = $pastedUser
+            } else {
+                $clipFallback = Get-SpreadsheetUserFromClipboard
+                if ($null -ne $clipFallback) {
+                    $user = $clipFallback
+                } else {
+                    $pasteError = '! Nao reconheci a linha colada. Copie a linha toda da planilha ou digite C, N ou S.'
                 }
             }
         }
     }
 
-    # Se a coluna "Padrao" da planilha nao deixar claro se e Cloud ou Normal, pergunta 1 tecla
     if ($null -ne $user -and $user.ExpectedType -eq 'INDEFINIDO') {
         Show-LogoHeader
         Write-VtOrColor (Get-BoxTop 'Confirmar perfil do usuario' 74 'Yellow' 'Yellow') Yellow
@@ -620,27 +687,25 @@ function Request-UserInfo {
         elseif ($pk -match '^(?i)n') { $user.ExpectedType = 'NORMAL' }
         else { $user.ExpectedType = 'NAO_INFORMADO' }
     }
-
     return $user
 }
 
 # ==============================================================================
-# INICIO DA COLETA (COM CHECKLIST ESTILO GEMINI CLI)
+# 1. COLETA FORENSE (VERIFICADOR CLOUD 25H2 vs NORMAL 26H2)
 # ==============================================================================
 Show-LogoHeader
 
-# 1. IDENTIDADE E PRIVILEGIOS
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$identity  = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-Object Security.Principal.WindowsPrincipal($identity)
-$isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$isAdmin   = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
-$hostname = $env:COMPUTERNAME
-$userName = $env:USERNAME
-$serial = 'N/D'
+$hostname     = $env:COMPUTERNAME
+$userName     = $env:USERNAME
+$serial       = 'N/D'
 $manufacturer = 'N/D'
-$model = 'N/D'
-$osCaption = ''
-$joinStatus = 'N/D'
+$model        = 'N/D'
+$osCaption    = ''
+$joinStatus   = 'N/D'
 
 $bios = Get-CimInstance -ClassName Win32_BIOS -ErrorAction SilentlyContinue
 if ($null -ne $bios -and -not [string]::IsNullOrWhiteSpace($bios.SerialNumber)) {
@@ -676,10 +741,8 @@ try {
 } catch {}
 Write-ScanStep 'Identidade da maquina, BIOS e vinculo AD/Entra ID' $true
 
-# 2. VERSAO ATUAL DO WINDOWS
 $cvPath = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $cv = Get-ItemProperty -Path $cvPath -ErrorAction SilentlyContinue
-
 $productNameRaw  = if ($cv) { [string]$cv.ProductName } else { '' }
 $displayVersion  = if ($cv -and $cv.DisplayVersion) { ([string]$cv.DisplayVersion).Trim() } else { 'N/D' }
 $editionId       = if ($cv -and $cv.EditionID) { ([string]$cv.EditionID).Trim() } else { 'N/D' }
@@ -693,10 +756,9 @@ $osPrettyName  = Get-NormalizedVersionText -ProductName $productNameRaw -BuildNu
 $fullBuild     = $currentBuildStr + '.' + $ubr
 Write-ScanStep ('Versao atual do Windows (' + $displayVersion + ' / Build ' + $fullBuild + ')') $true
 
-# 3. SINAL FORENSE A: SOURCE OS
+# Source OS
 $sourceOsList = New-Object 'System.Collections.Generic.List[object]'
-$sourceKeys = @(Get-ChildItem -Path 'HKLM:\SYSTEM\Setup' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Source OS*' })
-foreach ($sk in $sourceKeys) {
+foreach ($sk in @(Get-ChildItem -Path 'HKLM:\SYSTEM\Setup' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Source OS*' })) {
     $sp = Get-ItemProperty -Path $sk.PSPath -ErrorAction SilentlyContinue
     if ($null -eq $sp) { continue }
     $sDisplay = if ($sp.DisplayVersion) { ([string]$sp.DisplayVersion).Trim() } elseif ($sp.ReleaseId) { ([string]$sp.ReleaseId).Trim() } else { 'N/D' }
@@ -705,17 +767,11 @@ foreach ($sk in $sourceKeys) {
     $sDate = if ($sp.InstallDate) { Convert-UnixSeconds $sp.InstallDate } else { $null }
     $updateLabel = ''
     if ($sk.PSChildName -match '\((.+)\)') { $updateLabel = $Matches[1] }
-    $sourceOsList.Add([PSCustomObject]@{
-        KeyName        = $sk.PSChildName
-        UpdatedText    = $updateLabel
-        DisplayVersion = $sDisplay
-        Build          = ($sBuild + '.' + $sUbr)
-        InstallDate    = $sDate
-    }) | Out-Null
+    $sourceOsList.Add([PSCustomObject]@{ KeyName = $sk.PSChildName; UpdatedText = $updateLabel; DisplayVersion = $sDisplay; Build = ($sBuild + '.' + $sUbr); InstallDate = $sDate }) | Out-Null
 }
 $sourceOsList = @($sourceOsList | Sort-Object -Property InstallDate -Descending)
 
-# 4. SINAL FORENSE B: PACOTES CBS / ENABLEMENT PACKAGES (eKB)
+# CBS Enablement Packages
 $cbsPackages = New-Object 'System.Collections.Generic.List[object]'
 try {
     $pkgRoot = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages')
@@ -727,20 +783,12 @@ try {
                 if ($null -eq $sub) { continue }
                 try {
                     $st = $sub.GetValue('CurrentState')
-                    $ih = $sub.GetValue('InstallTimeHigh')
-                    $il = $sub.GetValue('InstallTimeLow')
-                    $it = Convert-FileTimeDwords -High $ih -Low $il
+                    $it = Convert-FileTimeDwords -High $sub.GetValue('InstallTimeHigh') -Low $sub.GetValue('InstallTimeLow')
                     $tag = 'Enablement'
                     if ($n -match '(?i)(26H2|KB5121794)') { $tag = '26H2' }
                     elseif ($n -match '(?i)(25H2|KB5054156)') { $tag = '25H2' }
                     elseif ($n -match '(?i)(24H2)') { $tag = '24H2' }
-                    $cbsPackages.Add([PSCustomObject]@{
-                        Name        = $n
-                        Tag         = $tag
-                        StateCode   = if ($null -ne $st) { [int]$st } else { -1 }
-                        StateLabel  = Get-CbsStateLabel $st
-                        InstallTime = $it
-                    }) | Out-Null
+                    $cbsPackages.Add([PSCustomObject]@{ Name = $n; Tag = $tag; StateCode = if ($null -ne $st) { [int]$st } else { -1 }; StateLabel = Get-CbsStateLabel $st; InstallTime = $it }) | Out-Null
                 } finally { $sub.Close() }
             }
         }
@@ -749,7 +797,7 @@ try {
 } catch {}
 $cbsPackages = @($cbsPackages | Sort-Object -Property InstallTime -Descending)
 
-# 5. SINAL FORENSE C: HISTORICO DO WINDOWS UPDATE (COM)
+# Historico Windows Update
 $wuEvents = New-Object 'System.Collections.Generic.List[object]'
 try {
     $session = New-Object -ComObject Microsoft.Update.Session
@@ -769,19 +817,14 @@ try {
                     }
                 } catch {}
                 $rc = [int]$entry.ResultCode
-                $wuEvents.Add([PSCustomObject]@{
-                    Date        = $localDate
-                    ResultCode  = $rc
-                    ResultLabel = Get-WuResultLabel $rc
-                    Title       = $title.Trim()
-                }) | Out-Null
+                $wuEvents.Add([PSCustomObject]@{ Date = $localDate; ResultCode = $rc; ResultLabel = Get-WuResultLabel $rc; Title = $title.Trim() }) | Out-Null
             }
         }
     }
 } catch {}
 $wuEvents = @($wuEvents | Sort-Object -Property Date -Descending)
 
-# 6. SINAL FORENSE D: ARTEFATOS DE DISCO E POLITICAS
+# Artefatos e Politica WU
 $artifactPaths = @(
     @{ Label = 'C:\Windows.old'; Path = 'C:\Windows.old' },
     @{ Label = 'C:\$WINDOWS.~BT'; Path = 'C:\$WINDOWS.~BT' },
@@ -793,11 +836,7 @@ foreach ($ap in $artifactPaths) {
     if (Test-Path -LiteralPath $ap.Path) {
         $item = Get-Item -LiteralPath $ap.Path -Force -ErrorAction SilentlyContinue
         if ($null -ne $item) {
-            $foundArtifacts.Add([PSCustomObject]@{
-                Label        = $ap.Label
-                CreationTime = $item.CreationTime
-                LastWrite    = $item.LastWriteTime
-            }) | Out-Null
+            $foundArtifacts.Add([PSCustomObject]@{ Label = $ap.Label; CreationTime = $item.CreationTime; LastWrite = $item.LastWriteTime }) | Out-Null
         }
     }
 }
@@ -815,14 +854,13 @@ if (Test-Path $wuPolicyPath) {
 }
 Write-ScanStep 'Analise forense (Source OS / CBS eKB / Windows Update / Disco)' $true
 
-# 7. INVENTARIO DE APLICATIVOS (WIN32 + APPX RELEVANTES)
+# Inventario de apps
 $appsMap = @{}
-$uninstallRoots = @(
+foreach ($ur in @(
     @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'; Source = 'Win32-x64' },
     @{ Path = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'; Source = 'Win32-x86' },
     @{ Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'; Source = 'Win32-User' }
-)
-foreach ($ur in $uninstallRoots) {
+)) {
     foreach ($it in @(Get-ItemProperty -Path $ur.Path -ErrorAction SilentlyContinue)) {
         $name = [string]$it.DisplayName
         if ([string]::IsNullOrWhiteSpace($name)) { continue }
@@ -844,8 +882,7 @@ $appxAllowPattern = '(?i)(Windows365|RemoteDesktop|CompanyPortal|Teams|Citrix|VM
 $appxSkipPattern  = '(?i)(VCLibs|UI\.Xaml|NET\.Native|DirectX|WebView|HEIF|VP9|Webp|RawImage|DesktopAppInstaller|WindowsCalculator|WindowsCamera|WindowsAlarms|WindowsMaps|WindowsSoundRecorder|WindowsFeedbackHub|WindowsCommunicationsApps|MicrosoftSolitaireCollection|BingWeather|BingNews|BingSearch|Xbox|Zune|MixedReality|GetHelp|Getstarted|People|YourPhone|Todos|Paint|ScreenSketch|MicrosoftStickyNotes|WindowsNotepad|WindowsTerminal|SecHealthUI|StorePurchaseApp|WindowsStore|Clipchamp|QuickAssist|PowerAutomateDesktop|Wallet|OfficeHub|SkypeApp|SoundRecorder|LanguageExperiencePack|Speech|CrossDevice|DevHome)'
 try {
     foreach ($ax in @(Get-AppxPackage -ErrorAction SilentlyContinue)) {
-        if ($ax.IsFramework) { continue }
-        if ([string]$ax.SignatureKind -eq 'System') { continue }
+        if ($ax.IsFramework -or ([string]$ax.SignatureKind -eq 'System')) { continue }
         $axName = [string]$ax.Name
         if ([string]::IsNullOrWhiteSpace($axName)) { continue }
         $isAllowed = ($axName -match $appxAllowPattern)
@@ -859,7 +896,7 @@ try {
 } catch {}
 $installedApps = @($appsMap.Values | Sort-Object -Property Name)
 
-# 8. INVENTARIO DE INICIALIZACAO (STARTUP + STARTUPAPPROVED)
+# Inventario de inicializacao
 $approvedHklmRun    = Get-StartupApprovedMap 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
 $approvedHklmRun32  = Get-StartupApprovedMap 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32'
 $approvedHklmFolder = Get-StartupApprovedMap 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder'
@@ -868,14 +905,13 @@ $approvedHkcuFolder = Get-StartupApprovedMap 'HKCU:\SOFTWARE\Microsoft\Windows\C
 
 $startupItems = New-Object 'System.Collections.Generic.List[object]'
 $skipProps = @('PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider')
-$runLocations = @(
+foreach ($loc in @(
     @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'; Scope = 'HKLM Run'; Map = $approvedHklmRun },
     @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce'; Scope = 'HKLM RunOnce'; Map = @{} },
     @{ Path = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'; Scope = 'HKLM Run32'; Map = $approvedHklmRun32 },
     @{ Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'; Scope = 'HKCU Run'; Map = $approvedHkcuRun },
     @{ Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce'; Scope = 'HKCU RunOnce'; Map = @{} }
-)
-foreach ($loc in $runLocations) {
+)) {
     if (-not (Test-Path $loc.Path)) { continue }
     $props = Get-ItemProperty -Path $loc.Path -ErrorAction SilentlyContinue
     if ($null -eq $props) { continue }
@@ -886,11 +922,10 @@ foreach ($loc in $runLocations) {
         $startupItems.Add([PSCustomObject]@{ Name = $p.Name; Status = $status; Scope = $loc.Scope; Command = ([string]$p.Value).Trim() }) | Out-Null
     }
 }
-$startupFolders = @(
+foreach ($sf in @(
     @{ Path = [Environment]::GetFolderPath('Startup'); Scope = 'Pasta Usuario'; Map = $approvedHkcuFolder },
     @{ Path = [Environment]::GetFolderPath('CommonStartup'); Scope = 'Pasta Todos'; Map = $approvedHklmFolder }
-)
-foreach ($sf in $startupFolders) {
+)) {
     if ([string]::IsNullOrWhiteSpace($sf.Path) -or -not (Test-Path $sf.Path)) { continue }
     foreach ($f in @(Get-ChildItem -LiteralPath $sf.Path -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' })) {
         $lookup = $f.Name.ToLowerInvariant()
@@ -901,15 +936,15 @@ foreach ($sf in $startupFolders) {
 $startupItems = @($startupItems | Sort-Object -Property Scope, Name)
 Write-ScanStep ('Inventario (' + $installedApps.Count + ' apps e ' + $startupItems.Count + ' itens de inicializacao)') $true
 
-# 9. CHECAGEM DOS INDICADORES EXCLUSIVOS CLOUD / NORMAL
-$cloudAppResults = New-Object 'System.Collections.Generic.List[object]'
-$cloudAppHits = New-Object 'System.Collections.Generic.List[string]'
+# Indicadores Cloud / Normal
+$cloudAppResults     = New-Object 'System.Collections.Generic.List[object]'
+$cloudAppHits        = New-Object 'System.Collections.Generic.List[string]'
 foreach ($pat in $AppsExclusivosCloud) {
     if ([string]::IsNullOrWhiteSpace($pat)) { continue }
     $found = @($installedApps | Where-Object { $_.Name -like ('*' + $pat + '*') })
     $isFound = ($found.Count -gt 0)
     $detail = if ($isFound) { 'v' + $found[0].Version } else { 'nao instalado' }
-    $cloudAppResults.Add([PSCustomObject]@{ Label = $pat; Found = $isFound; Detail = $detail; Kind = 'App' }) | Out-Null
+    $cloudAppResults.Add([PSCustomObject]@{ Label = $pat; Found = $isFound; Detail = $detail }) | Out-Null
     if ($isFound) { $cloudAppHits.Add($found[0].Name) | Out-Null }
 }
 $normalAppHits = New-Object 'System.Collections.Generic.List[string]'
@@ -918,13 +953,13 @@ foreach ($pat in $AppsExclusivosNormal) {
     foreach ($f in @($installedApps | Where-Object { $_.Name -like ('*' + $pat + '*') })) { $normalAppHits.Add($f.Name) | Out-Null }
 }
 $cloudStartupResults = New-Object 'System.Collections.Generic.List[object]'
-$cloudStartupHits = New-Object 'System.Collections.Generic.List[string]'
+$cloudStartupHits    = New-Object 'System.Collections.Generic.List[string]'
 foreach ($pat in $StartupExclusivoCloud) {
     if ([string]::IsNullOrWhiteSpace($pat)) { continue }
     $found = @($startupItems | Where-Object { $_.Name -like ('*' + $pat + '*') -or $_.Command -like ('*' + $pat + '*') })
     $isFound = ($found.Count -gt 0)
     $detail = if ($isFound) { $found[0].Status + ' / ' + $found[0].Scope } else { 'nao encontrado' }
-    $cloudStartupResults.Add([PSCustomObject]@{ Label = $pat; Found = $isFound; Detail = $detail; Kind = 'Startup' }) | Out-Null
+    $cloudStartupResults.Add([PSCustomObject]@{ Label = $pat; Found = $isFound; Detail = $detail }) | Out-Null
     if ($isFound) { $cloudStartupHits.Add($found[0].Name) | Out-Null }
 }
 $normalStartupHits = New-Object 'System.Collections.Generic.List[string]'
@@ -937,11 +972,8 @@ $cloudHitsTotal   = $cloudAppHits.Count + $cloudStartupHits.Count
 $cloudChecksTotal = [Math]::Max(1, $cloudAppResults.Count + $cloudStartupResults.Count)
 $normalHitsTotal  = $normalAppHits.Count + $normalStartupHits.Count
 
-# 10. AVALIACAO DOS SINAIS FORENSES DA MAQUINA
-$sourceWas25H2 = $false
-$sourceWasOlder = $false
-$sourceOlderVersion = ''
-$source25H2Entry = $null
+# Sinais forenses 25H2 -> 26H2
+$sourceWas25H2 = $false; $sourceWasOlder = $false; $sourceOlderVersion = ''; $source25H2Entry = $null
 foreach ($so in $sourceOsList) {
     if ($so.DisplayVersion -eq '25H2' -or $so.Build -like '26200.*') {
         $sourceWas25H2 = $true
@@ -952,26 +984,18 @@ foreach ($so in $sourceOsList) {
     }
 }
 
-$ekb26H2PostInstall = $false
-$ekb26H2NearInstall = $false
-$ekb26H2Entry = $null
+$ekb26H2PostInstall = $false; $ekb26H2NearInstall = $false; $ekb26H2Entry = $null
 foreach ($pkg in $cbsPackages) {
     if ($pkg.Tag -eq '26H2' -and ($pkg.StateCode -eq 112 -or $pkg.StateCode -eq 80)) {
         if ($null -eq $ekb26H2Entry) { $ekb26H2Entry = $pkg }
         if ($null -ne $pkg.InstallTime -and $null -ne $osInstallDate) {
-            if (($pkg.InstallTime - $osInstallDate).TotalHours -gt 6) {
-                $ekb26H2PostInstall = $true
-            } else {
-                $ekb26H2NearInstall = $true
-            }
-        } elseif ($null -ne $pkg.InstallTime) {
-            $ekb26H2PostInstall = $true
-        }
+            if (($pkg.InstallTime - $osInstallDate).TotalHours -gt 6) { $ekb26H2PostInstall = $true }
+            else { $ekb26H2NearInstall = $true }
+        } elseif ($null -ne $pkg.InstallTime) { $ekb26H2PostInstall = $true }
     }
 }
 
-$wu26H2Upgrade = $false
-$wu26H2Entry = $null
+$wu26H2Upgrade = $false; $wu26H2Entry = $null
 foreach ($we in $wuEvents) {
     if ($we.Title -match '(?i)(26H2|KB5121794)' -and ($we.ResultCode -eq 2 -or $we.ResultCode -eq 3)) {
         if ($null -eq $wu26H2Entry) { $wu26H2Entry = $we }
@@ -980,68 +1004,44 @@ foreach ($we in $wuEvents) {
 }
 
 $policyPinned25H2  = ($policyTargetEnabled -and $policyTargetInfo -eq '25H2')
-$hasWindowsOld     = ($null -ne ($foundArtifacts | Where-Object { $_.Label -eq 'C:\Windows.old' } | Select-Object -First 1))
+$hasWindowsOld      = ($null -ne ($foundArtifacts | Where-Object { $_.Label -eq 'C:\Windows.old' } | Select-Object -First 1))
 $hasUpgradeEvidence = ($sourceWas25H2 -or $ekb26H2PostInstall -or $wu26H2Upgrade)
 $upgradeSignalCount = ([int]$sourceWas25H2) + ([int]$ekb26H2PostInstall) + ([int]$wu26H2Upgrade) + ([int]$policyPinned25H2) + ([int]$hasWindowsOld)
 
-$machineShortType = 'INCERTO'
-$machineClass     = 'INCERTO'
-$verdictCode      = 'INDETERMINADO'
-$verdictTitle     = ''
-$verdictSummary   = ''
+$machineShortType = 'INCERTO'; $machineClass = 'INCERTO'; $verdictCode = 'INDETERMINADO'; $verdictTitle = ''; $verdictSummary = ''
 
 if ($displayVersion -eq '25H2') {
-    $verdictCode = 'CLOUD'
-    $machineClass = 'CLOUD'
-    $machineShortType = 'CLOUD (25H2)'
+    $verdictCode = 'CLOUD'; $machineClass = 'CLOUD'; $machineShortType = 'CLOUD (25H2)'
     $verdictTitle = 'MAQUINA CLOUD (Windows 11 25H2)'
-    $verdictSummary = if ($cloudHitsTotal -gt 0) {
-        'Windows 11 25H2 + ' + $cloudHitsTotal + ' indicador(es) exclusivo(s) de Cloud confirmado(s).'
-    } else {
-        'Windows 11 25H2 (perfil Cloud). Nenhum app extra (Yubico/VirtualBox) detectado.'
-    }
+    $verdictSummary = if ($cloudHitsTotal -gt 0) { 'Windows 11 25H2 + ' + $cloudHitsTotal + ' indicador(es) exclusivo(s) de Cloud confirmado(s).' } else { 'Windows 11 25H2 (perfil Cloud). Nenhum app extra (Yubico/VirtualBox) detectado.' }
 } elseif ($displayVersion -eq '26H2') {
     if ($hasUpgradeEvidence -and $cloudHitsTotal -gt 0) {
-        $verdictCode = 'CLOUD_ATUALIZADA'
-        $machineClass = 'CLOUD'
-        $machineShortType = 'CLOUD (25H2->26H2)'
+        $verdictCode = 'CLOUD_ATUALIZADA'; $machineClass = 'CLOUD'; $machineShortType = 'CLOUD (25H2->26H2)'
         $verdictTitle = 'MAQUINA CLOUD (25H2 -> ATUALIZADA PARA 26H2)'
         $verdictSummary = 'Origem 25H2 via update CONFIRMADA + ' + $cloudHitsTotal + ' indicador(es) Cloud.'
     } elseif ($hasUpgradeEvidence) {
-        $verdictCode = 'CLOUD_ATUALIZADA'
-        $machineClass = 'CLOUD'
-        $machineShortType = 'CLOUD (25H2->26H2)'
+        $verdictCode = 'CLOUD_ATUALIZADA'; $machineClass = 'CLOUD'; $machineShortType = 'CLOUD (25H2->26H2)'
         $verdictTitle = 'MAQUINA CLOUD (25H2 -> ATUALIZADA PARA 26H2)'
         $verdictSummary = 'Evidencia concreta de origem 25H2 atualizada para 26H2 pelo update.'
     } elseif ($cloudHitsTotal -gt 0) {
-        $verdictCode = 'CLOUD_PELOS_APPS'
-        $machineClass = 'CLOUD'
-        $machineShortType = 'CLOUD (apps)'
+        $verdictCode = 'CLOUD_PELOS_APPS'; $machineClass = 'CLOUD'; $machineShortType = 'CLOUD (apps)'
         $verdictTitle = 'MAQUINA CLOUD (26H2 COM APPS EXCLUSIVOS CLOUD)'
         $verdictSummary = 'Sem rastro de upgrade 25H2->26H2, mas com ' + $cloudHitsTotal + ' indicador(es) Cloud.'
     } elseif ($policyPinned25H2) {
-        $verdictCode = 'CLOUD_PROVAVEL'
-        $machineClass = 'INCERTO'
-        $machineShortType = 'CONFERIR (GPO 25H2)'
+        $verdictCode = 'CLOUD_PROVAVEL'; $machineClass = 'INCERTO'; $machineShortType = 'CONFERIR (GPO 25H2)'
         $verdictTitle = 'PROVAVEL MAQUINA CLOUD (26H2 COM POLITICA 25H2)'
         $verdictSummary = 'Politica TargetReleaseVersion fixada em 25H2. Confira o log completo.'
     } elseif ($sourceWasOlder) {
-        $verdictCode = 'UPGRADE_ANTERIOR'
-        $machineClass = 'INCERTO'
-        $machineShortType = ('CONFERIR (de ' + $sourceOlderVersion + ')')
+        $verdictCode = 'UPGRADE_ANTERIOR'; $machineClass = 'INCERTO'; $machineShortType = ('CONFERIR (de ' + $sourceOlderVersion + ')')
         $verdictTitle = ('26H2 ATUALIZADA DE ' + $sourceOlderVersion + ' (CONFERIR)')
         $verdictSummary = ('Source OS indica versao anterior ' + $sourceOlderVersion + '. Valide no log.')
     } else {
-        $verdictCode = 'NORMAL'
-        $machineClass = 'NORMAL'
-        $machineShortType = 'NORMAL (26H2)'
+        $verdictCode = 'NORMAL'; $machineClass = 'NORMAL'; $machineShortType = 'NORMAL (26H2)'
         $verdictTitle = 'MAQUINA NORMAL (Windows 11 26H2 NATIVA)'
         $verdictSummary = 'Windows 11 26H2 nativo, sem vestigios de 25H2 e sem apps de Cloud.'
     }
 } else {
-    $verdictCode = 'INDETERMINADO'
-    $machineClass = 'INCERTO'
-    $machineShortType = ('OUTRA (' + $displayVersion + ')')
+    $verdictCode = 'INDETERMINADO'; $machineClass = 'INCERTO'; $machineShortType = ('OUTRA (' + $displayVersion + ')')
     $verdictTitle = ('CONFERIR MANUALMENTE (VERSAO ' + $displayVersion + ')')
     $verdictSummary = 'Versao diferente de 25H2 e 26H2. Pressione [L] para ver o log completo.'
 }
@@ -1049,38 +1049,26 @@ if ($displayVersion -eq '25H2') {
 if ($normalHitsTotal -gt 0 -and $cloudHitsTotal -gt 0) {
     $verdictSummary += ' ALERTA: itens de Cloud e Normal presentes!'
 }
-
 Write-ScanStep 'Classificacao forense concluida!' $true
-Start-Sleep -Milliseconds 350
+Start-Sleep -Milliseconds 300
 
 # ==============================================================================
-# 11. COMPARACAO MAQUINA x USUARIO + RELATORIO COMPLETO (.TXT / LOG)
+# 2. COMPARACAO, RELATORIO (.TXT) E DASHBOARD
 # ==============================================================================
 function Compute-DeliveryCheck {
     param([object]$UserObj)
 
-    $serialState = 'NAO_INFORMADO'  # OK | DIVERGE | NAO_INFORMADO
+    $serialState = 'NAO_INFORMADO'
     if ($null -ne $UserObj -and -not [string]::IsNullOrWhiteSpace($UserObj.SeriePlanilha) -and $serial -ne 'N/D') {
-        if ($UserObj.SeriePlanilha.Trim().ToUpperInvariant() -eq $serial.ToUpperInvariant()) {
-            $serialState = 'OK'
-        } else {
-            $serialState = 'DIVERGE'
-        }
+        $serialState = if ($UserObj.SeriePlanilha.Trim().ToUpperInvariant() -eq $serial.ToUpperInvariant()) { 'OK' } else { 'DIVERGE' }
     }
 
     $exp = if ($null -ne $UserObj) { $UserObj.ExpectedType } else { 'NAO_INFORMADO' }
     $mixedApps = ($normalHitsTotal -gt 0 -and $cloudHitsTotal -gt 0)
 
-    $status = 'CONSULTA'
-    $headline = ''
-    $subline1 = ''
-    $subline2 = ''
-    $borderKey = 'Cyan'
-    $bgKey = 'BgCyan'
-    $fallback = [ConsoleColor]::Cyan
-    $meterText = 'MODO CONSULTA'
-    $meterKey = 'Cyan'
-    $shouldBeep = $false
+    $status = 'CONSULTA'; $headline = ''; $subline1 = ''; $subline2 = ''
+    $borderKey = 'Cyan'; $bgKey = 'BgCyan'; $fallback = [ConsoleColor]::Cyan
+    $meterText = 'MODO CONSULTA'; $meterKey = 'Cyan'; $shouldBeep = $false
 
     if ($exp -eq 'NAO_INFORMADO') {
         if ($serialState -eq 'DIVERGE') {
@@ -1094,19 +1082,13 @@ function Compute-DeliveryCheck {
             $status = 'CONSULTA'
             $headline = $(if ($verdictCode -eq 'NORMAL') { $script:G_OK } else { $script:G_DOT_F }) + '  ' + $verdictTitle
             $subline1 = $verdictSummary
-            $subline2 = $script:G_PLAY + '  Pressione [U] para comparar com o usuario (planilha Ctrl+C ou C/N).'
+            $subline2 = $script:G_PLAY + '  [U] comparar usuario  |  [Enter/I] instalar apps e checklist.'
             if ($verdictCode -eq 'NORMAL') {
-                $borderKey = 'Green'; $bgKey = 'BgGreen'; $fallback = [ConsoleColor]::Green
-                $meterText = 'NORMAL (26H2)'; $meterKey = 'Green'
+                $borderKey = 'Green'; $bgKey = 'BgGreen'; $fallback = [ConsoleColor]::Green; $meterText = 'NORMAL (26H2)'; $meterKey = 'Green'
             } elseif ($verdictCode -eq 'CLOUD') {
-                $borderKey = 'Cyan'; $bgKey = 'BgCyan'; $fallback = [ConsoleColor]::Cyan
-                $meterText = 'CLOUD (25H2)'; $meterKey = 'Cyan'
-            } elseif ($verdictCode -in @('CLOUD_ATUALIZADA','CLOUD_PELOS_APPS','CLOUD_PROVAVEL','UPGRADE_ANTERIOR')) {
-                $borderKey = 'Yellow'; $bgKey = 'BgAmber'; $fallback = [ConsoleColor]::Yellow
-                $meterText = 'CLOUD / CONFERIR'; $meterKey = 'Yellow'
+                $borderKey = 'Cyan'; $bgKey = 'BgCyan'; $fallback = [ConsoleColor]::Cyan; $meterText = 'CLOUD (25H2)'; $meterKey = 'Cyan'
             } else {
-                $borderKey = 'Yellow'; $bgKey = 'BgAmber'; $fallback = [ConsoleColor]::Yellow
-                $meterText = 'INDETERMINADO'; $meterKey = 'Yellow'
+                $borderKey = 'Yellow'; $bgKey = 'BgAmber'; $fallback = [ConsoleColor]::Yellow; $meterText = 'CLOUD / CONFERIR'; $meterKey = 'Yellow'
             }
         }
     } elseif ($serialState -eq 'DIVERGE' -and ($machineClass -in @('CLOUD','NORMAL')) -and ($machineClass -ne $exp)) {
@@ -1120,11 +1102,7 @@ function Compute-DeliveryCheck {
         $status = 'DIVERGE'
         $headline = $script:G_FAIL + '  ATENCAO! DIVERGENCIA DETECTADA - NAO ENTREGAR!'
         $subline1 = 'Esperado (Usuario): ' + $exp + '   |   Detectado (Maquina): ' + $machineShortType
-        if ($exp -eq 'NORMAL') {
-            $subline2 = $script:G_PLAY + '  Troque por uma maquina NORMAL (Windows 11 Pro 26H2 nativa)!'
-        } else {
-            $subline2 = $script:G_PLAY + '  Troque por uma maquina CLOUD (25H2 / Yubico / VirtualBox)!'
-        }
+        $subline2 = if ($exp -eq 'NORMAL') { $script:G_PLAY + '  Troque por uma maquina NORMAL (Windows 11 Pro 26H2 nativa)!' } else { $script:G_PLAY + '  Troque por uma maquina CLOUD (25H2 / Yubico / VirtualBox)!' }
         $borderKey = 'Red'; $bgKey = 'BgRed'; $fallback = [ConsoleColor]::Red
         $meterText = 'DIVERGE (' + $machineClass + ' != ' + $exp + ')'; $meterKey = 'Red'; $shouldBeep = $true
     } elseif ($serialState -eq 'DIVERGE') {
@@ -1143,29 +1121,17 @@ function Compute-DeliveryCheck {
         $meterText = 'REVISAO MANUAL'; $meterKey = 'Yellow'; $shouldBeep = $true
     } else {
         $status = 'LIBERADO'
-        $headline = $script:G_OK + '  LIBERADO PARA ENTREGA - DADOS CONFEREM!'
+        $headline = $script:G_OK + '  LIBERADO - MAQUINA E USUARIO CONFEREM!'
         $subline1 = 'Maquina ' + $machineShortType + '  =  Usuario ' + $exp + ($(if ($serialState -eq 'OK') { '  |  Serial OK' } else { '' }))
-        if ($verdictCode -eq 'CLOUD_ATUALIZADA') {
-            $subline2 = $script:G_PLAY + '  Nota: era 25H2 e atualizou p/ 26H2 pelo update (imagem Cloud OK).'
-        } else {
-            $subline2 = $script:G_PLAY + '  Validado automaticamente. Pode entregar ao colaborador!'
-        }
+        $subline2 = if ($verdictCode -eq 'CLOUD_ATUALIZADA') { $script:G_PLAY + '  Nota: era 25H2 e atualizou p/ 26H2 pelo update (imagem Cloud OK).' } else { $script:G_PLAY + '  Pressione [Enter/I] para instalar os apps e abrir o checklist.' }
         $borderKey = 'Green'; $bgKey = 'BgGreen'; $fallback = [ConsoleColor]::Green
         $meterText = 'COMPATIVEIS (' + $machineClass + ' = ' + $exp + ')'; $meterKey = 'Green'
     }
 
     return [PSCustomObject]@{
-        Status      = $status
-        Headline    = $headline
-        Subline1    = $subline1
-        Subline2    = $subline2
-        BorderKey   = $borderKey
-        BgKey       = $bgKey
-        Fallback    = $fallback
-        SerialState = $serialState
-        MeterText   = $meterText
-        MeterKey    = $meterKey
-        ShouldBeep  = $shouldBeep
+        Status = $status; Headline = $headline; Subline1 = $subline1; Subline2 = $subline2
+        BorderKey = $borderKey; BgKey = $bgKey; Fallback = $fallback; SerialState = $serialState
+        MeterText = $meterText; MeterKey = $meterKey; ShouldBeep = $shouldBeep
     }
 }
 
@@ -1173,7 +1139,7 @@ function Build-ReportLines {
     param([object]$UserObj, [object]$CheckObj)
     $script:ReportLines.Clear()
     Add-ReportLine '========================================================================'
-    Add-ReportLine '   BATFASTDB4 - RESULTADO COMPLETO DA VERIFICACAO (REFRESH TOTVS)'
+    Add-ReportLine '   BATFASTDB4 - RELATORIO COMPLETO (VERIFICACAO + INSTALACAO + FIELD)'
     Add-ReportLine '========================================================================'
     Add-ReportLine ''
     Add-ReportLine '+----------------------------------------------------------------------+'
@@ -1184,12 +1150,11 @@ function Build-ReportLines {
     Add-ReportLine '+----------------------------------------------------------------------+'
     Add-ReportLine ('  ' + $CheckObj.Subline1)
     Add-ReportLine ('  ' + ($CheckObj.Subline2 -replace '^\S+\s+', ''))
-
     if (-not [string]::IsNullOrWhiteSpace($script:DivergenceOverrideNote)) {
         Add-ReportLine ('  *** ' + $script:DivergenceOverrideNote)
     }
 
-    if ($null -ne $UserObj -and $UserObj.ExpectedType -ne 'NAO_INFORMADO') {
+    if ($null -ne $UserObj -and $UserObj.Source -ne 'Consulta') {
         Add-ReportSection '0. COMPARACAO COM USUARIO INFORMADO'
         Add-ReportKV 'Origem da informacao' $UserObj.Source
         Add-ReportKV 'Perfil esperado' $UserObj.ExpectedType
@@ -1199,21 +1164,20 @@ function Build-ReportLines {
         Add-ReportKV 'Modelo / Patrimonio' ($UserObj.Modelo + ' / ' + $UserObj.Patrimonio)
         Add-ReportKV 'Serial na planilha' ($(if ($UserObj.SeriePlanilha) { $UserObj.SeriePlanilha } else { 'N/D' }))
         Add-ReportKV 'Serial BIOS x Planilha' $CheckObj.SerialState
-        if ($UserObj.PSObject.Properties['BeyondTrust'] -and -not [string]::IsNullOrWhiteSpace($UserObj.BeyondTrust)) {
-            Add-ReportKV 'BeyondTrust (planilha)' $UserObj.BeyondTrust
-        }
-        if ($UserObj.PSObject.Properties['PacoteOffice'] -and -not [string]::IsNullOrWhiteSpace($UserObj.PacoteOffice)) {
-            Add-ReportKV 'Pacote Office (planilha)' $UserObj.PacoteOffice
-        }
-        if ($UserObj.PSObject.Properties['WebAgent'] -and -not [string]::IsNullOrWhiteSpace($UserObj.WebAgent)) {
-            Add-ReportKV 'WebAgent (planilha)' $UserObj.WebAgent
-        }
-        if ($UserObj.PSObject.Properties['FieldResp'] -and -not [string]::IsNullOrWhiteSpace($UserObj.FieldResp)) {
-            Add-ReportKV 'Field responsavel' $UserObj.FieldResp
+        if ($UserObj.BeyondTrust)  { Add-ReportKV 'BeyondTrust (planilha)'   $UserObj.BeyondTrust }
+        if ($UserObj.PacoteOffice) { Add-ReportKV 'Pacote Office (planilha)' $UserObj.PacoteOffice }
+        if ($UserObj.WebAgent)     { Add-ReportKV 'WebAgent (planilha)'      $UserObj.WebAgent }
+        if ($UserObj.FieldResp)    { Add-ReportKV 'Field responsavel'        $UserObj.FieldResp }
+    }
+
+    if ($script:InstallResults.Count -gt 0) {
+        Add-ReportSection '0A. RESULTADO DAS INSTALACOES AUTOMATIZADAS'
+        foreach ($ir in $script:InstallResults) {
+            Add-ReportLine ('  [' + $ir.Status.PadRight(10) + '] ' + $ir.Task.PadRight(24) + ' | ' + $ir.Detail)
         }
     }
 
-    if ($null -ne $script:ChecklistResults -and $script:ChecklistResults.Count -gt 0) {
+    if ($script:ChecklistResults.Count -gt 0) {
         Add-ReportSection '0B. CHECKLIST HUMANO (FIELD)'
         foreach ($ci in $script:ChecklistResults) {
             $tag = if ($ci.Checked) { '[OK]      ' } else { '[PENDENTE]' }
@@ -1227,7 +1191,7 @@ function Build-ReportLines {
     Add-ReportKV 'Numero de serie (BIOS)' $serial
     Add-ReportKV 'Fabricante / Modelo' ($manufacturer + ' / ' + $model)
     Add-ReportKV 'Usuario / Vinculo' ($userName + ' / ' + $joinStatus)
-    Add-ReportKV 'Executando como Admin' ($(if ($isAdmin) { 'Sim' } else { 'Nao (modo leitura padrao)' }))
+    Add-ReportKV 'Executando como Admin' ($(if ($isAdmin) { 'Sim' } else { 'Nao' }))
     Add-ReportKV 'Sistema operacional' $osPrettyName
     Add-ReportKV 'Edicao' $editionId
     Add-ReportKV 'Versao (DisplayVersion)' $displayVersion
@@ -1237,12 +1201,8 @@ function Build-ReportLines {
     Add-ReportKV 'Politica versao alvo' ($(if ($policyTargetEnabled) { $policyTargetInfo + ' (ativa)' } else { $policyTargetInfo }))
 
     Add-ReportSection '2. INDICADORES EXCLUSIVOS CLOUD (MAPEAMENTO REAL)'
-    foreach ($r in $cloudAppResults) {
-        Add-ReportLine ('  ' + ($(if ($r.Found) { '[SIM]' } else { '[NAO]' })) + ' [App]     ' + $r.Label.PadRight(36) + ' | ' + $r.Detail)
-    }
-    foreach ($r in $cloudStartupResults) {
-        Add-ReportLine ('  ' + ($(if ($r.Found) { '[SIM]' } else { '[NAO]' })) + ' [Startup] ' + $r.Label.PadRight(36) + ' | ' + $r.Detail)
-    }
+    foreach ($r in $cloudAppResults)     { Add-ReportLine ('  ' + ($(if ($r.Found) { '[SIM]' } else { '[NAO]' })) + ' [App]     ' + $r.Label.PadRight(36) + ' | ' + $r.Detail) }
+    foreach ($r in $cloudStartupResults) { Add-ReportLine ('  ' + ($(if ($r.Found) { '[SIM]' } else { '[NAO]' })) + ' [Startup] ' + $r.Label.PadRight(36) + ' | ' + $r.Detail) }
 
     Add-ReportSection '3. ANALISE DE ORIGEM (25H2 ATUALIZADA PARA 26H2?)'
     Add-ReportKV 'Source OS era 25H2' ($(if ($sourceWas25H2) { 'SIM - ' + (Format-DateBR $source25H2Entry.InstallDate) } else { 'NAO' }))
@@ -1255,9 +1215,7 @@ function Build-ReportLines {
         Add-ReportLine ''
         Add-ReportLine '  Historico Source OS no Registro:'
         foreach ($so in $sourceOsList) {
-            $txt = '    - ' + $so.DisplayVersion.PadRight(6) + ' | Build ' + $so.Build.PadRight(12) + ' | Instalado: ' + (Format-DateBR $so.InstallDate)
-            if (-not [string]::IsNullOrWhiteSpace($so.UpdatedText)) { $txt += ' | ' + $so.UpdatedText }
-            Add-ReportLine $txt
+            Add-ReportLine ('    - ' + $so.DisplayVersion.PadRight(6) + ' | Build ' + $so.Build.PadRight(12) + ' | Instalado: ' + (Format-DateBR $so.InstallDate) + ($(if ($so.UpdatedText) { ' | ' + $so.UpdatedText } else { '' })))
         }
     }
     if ($cbsPackages.Count -gt 0) {
@@ -1275,20 +1233,12 @@ function Build-ReportLines {
             Add-ReportLine ('    - ' + (Format-DateBR $we.Date) + ' | ' + $we.ResultLabel + ' | ' + $we.Title)
         }
     }
-    if ($foundArtifacts.Count -gt 0) {
-        Add-ReportLine ''
-        Add-ReportLine '  Artefatos de atualizacao no disco:'
-        foreach ($fa in $foundArtifacts) {
-            Add-ReportLine ('    - ' + $fa.Label.PadRight(22) + ' | Criado: ' + (Format-DateBR $fa.CreationTime) + ' | Modif: ' + (Format-DateBR $fa.LastWrite))
-        }
-    }
 
     Add-ReportSection ('4. APLICATIVOS DE INICIALIZACAO (' + $startupItems.Count + ' itens)')
     foreach ($si in $startupItems) {
         Add-ReportLine ('  [' + $si.Status.PadRight(10) + '] ' + $si.Scope.PadRight(13) + ' | ' + $si.Name)
         if (-not [string]::IsNullOrWhiteSpace($si.Command)) {
-            $cmdShort = if ($si.Command.Length -gt 120) { $si.Command.Substring(0, 120) + '...' } else { $si.Command }
-            Add-ReportLine ('                 -> ' + $cmdShort)
+            Add-ReportLine ('                 -> ' + (Cut-Text $si.Command 120))
         }
     }
 
@@ -1298,24 +1248,56 @@ function Build-ReportLines {
         Add-ReportLine ('  - ' + $app.Name + '  |  v' + $verText + '  |  ' + $app.Source)
     }
 
+    if ($script:InstallLogLines.Count -gt 0) {
+        Add-ReportSection '6. LOG DETALHADO DAS INSTALACOES'
+        foreach ($il in $script:InstallLogLines) { Add-ReportLine ('  ' + $il) }
+    }
+
     Add-ReportLine ''
     Add-ReportLine '========================================================================'
     Add-ReportLine '  FIM DO RELATORIO - BATFASTDB4'
     Add-ReportLine '========================================================================'
 }
 
-# ==============================================================================
-# 12. DASHBOARD VISUAL (ESTILO GEMINI CLI - CABE 100% SEM ROLAR)
-# ==============================================================================
+function Show-ReportViewer {
+    param([object]$CheckObj)
+    try { Clear-Host } catch {}
+    foreach ($ln in $script:ReportLines) {
+        if ($ln -match '^\|\s*(VEREDITO|ENTREGA|RESUMO)') { Write-Host $ln -ForegroundColor $CheckObj.Fallback }
+        elseif ($ln -match '^===') { Write-Host $ln -ForegroundColor DarkGray }
+        elseif ($ln -match '^\s+[0-6][AB]?\.\s+') { Write-Host $ln -ForegroundColor White }
+        elseif ($ln -match '^\s+\*\*\*') { Write-Host $ln -ForegroundColor Yellow }
+        elseif ($ln -match '^\s+\[(OK|REBOOT|ATIVO)') { Write-Host $ln -ForegroundColor Green }
+        elseif ($ln -match '^\s+\[(PENDENTE|DESATIVADO|AVISO)') { Write-Host $ln -ForegroundColor DarkYellow }
+        elseif ($ln -match '^\s+\[FALHA') { Write-Host $ln -ForegroundColor Red }
+        elseif ($ln -match '^\s+\[SIM\]') { Write-Host $ln -ForegroundColor Cyan }
+        else { Write-Host $ln -ForegroundColor Gray }
+    }
+    Write-Host ''
+    [void](Read-Host '  Pressione Enter para voltar')
+}
+
+function Save-ReportTxt {
+    try {
+        $desktop = [Environment]::GetFolderPath('Desktop')
+        if ([string]::IsNullOrWhiteSpace($desktop) -or -not (Test-Path -LiteralPath $desktop)) { $desktop = Join-Path $env:USERPROFILE 'Desktop' }
+        if ([string]::IsNullOrWhiteSpace($desktop) -or -not (Test-Path -LiteralPath $desktop)) { $desktop = $env:TEMP }
+        $safeHost = ($hostname -replace '[^a-zA-Z0-9_-]', '_')
+        $safeSerial = ($serial -replace '[^a-zA-Z0-9_-]', '_')
+        $outPath = Join-Path $desktop ('Relatorio_' + $safeHost + '_' + $safeSerial + '_' + (Get-Date).ToString('yyyyMMdd_HHmmss') + '.txt')
+        [IO.File]::WriteAllLines($outPath, $script:ReportLines.ToArray(), [Text.UTF8Encoding]::new($true))
+        return ($script:G_OK + ' Salvo em: ' + (Cut-Text $outPath 56))
+    } catch {
+        return '! Nao foi possivel salvar o arquivo .txt.'
+    }
+}
+
 function Show-Dashboard {
     param([object]$UserObj, [object]$CheckObj, [string]$StatusMessage = '')
     try { Clear-Host } catch {}
-
-    $hdr = '  ' + $script:G_STAR + ' BATFASTDB4  ' + $script:G_MID + '  Refresh Verifier  ' + $script:G_MID + '  Cloud (25H2) vs Normal (26H2)'
-    Write-GradientLine -Text $hdr -FallbackColor Cyan -Bold
+    Write-GradientLine -Text ('  ' + $script:G_STAR + ' BATFASTDB4  ' + $script:G_MID + '  Refresh Verifier  ' + $script:G_MID + '  Cloud (25H2) vs Normal (26H2)') -FallbackColor Cyan -Bold
     Write-Host ''
 
-    # Card principal de veredito / alerta
     $boxTitle = switch ($CheckObj.Status) {
         'LIBERADO' { 'VEREDITO DE ENTREGA - OK' }
         'DIVERGE'  { 'ALERTA CRITICO DE ENTREGA' }
@@ -1329,7 +1311,6 @@ function Show-Dashboard {
     Write-VtOrColor (Get-BoxBot 74 $CheckObj.BorderKey) $CheckObj.Fallback
     Write-Host ''
 
-    # Dois cards lado a lado: Maquina (36) + gap (2) + Usuario (36) = 74
     $mColor = switch ($machineClass) { 'CLOUD' { 'Cyan' } 'NORMAL' { 'Green' } default { 'Yellow' } }
     $uColor = switch ($UserObj.ExpectedType) { 'CLOUD' { 'Cyan' } 'NORMAL' { 'Green' } default { 'Muted' } }
 
@@ -1356,28 +1337,23 @@ function Show-Dashboard {
         }
         $serVal = if (-not [string]::IsNullOrWhiteSpace($UserObj.SeriePlanilha)) { $UserObj.SeriePlanilha } else { 'nao informado' }
         $serMax = if ($serBadge) { 14 } else { 22 }
-        $serLine = ' Serial  : ' + (ConvertTo-Ansi (Cut-Text $serVal $serMax) 'White') + ($(if ($serBadge) { ' ' + $serBadge } else { '' }))
         $uTypeLabel = if ($UserObj.ExpectedType -eq 'NAO_INFORMADO') { 'NAO DEFINIDO' } else { $UserObj.ExpectedType + ' (' + $UserObj.Source + ')' }
         $rightRows = @(
             (' Tipo    : ' + (ConvertTo-Ansi (Cut-Text $uTypeLabel 22) $uColor -Bold)),
             (' Nome    : ' + (ConvertTo-Ansi (Cut-Text $UserObj.Nome 22) 'White')),
             (' Padrao  : ' + (ConvertTo-Ansi (Cut-Text $UserObj.Padrao 22) 'Muted')),
-            $serLine
+            (' Serial  : ' + (ConvertTo-Ansi (Cut-Text $serVal $serMax) 'White') + ($(if ($serBadge) { ' ' + $serBadge } else { '' })))
         )
         $rBorder = if ($CheckObj.Status -eq 'DIVERGE') { 'Red' } elseif ($CheckObj.Status -eq 'LIBERADO') { 'Green' } else { 'Border' }
     }
 
-    $topPair = (Get-BoxTop 'Maquina detectada' 36 $mColor $mColor) + '  ' + (Get-BoxTop 'Usuario informado' 36 $rBorder $rBorder)
-    Write-VtOrColor $topPair Cyan
+    Write-VtOrColor ((Get-BoxTop 'Maquina detectada' 36 $mColor $mColor) + '  ' + (Get-BoxTop 'Usuario informado' 36 $rBorder $rBorder)) Cyan
     for ($i = 0; $i -lt 4; $i++) {
-        $pair = (Get-BoxLine $leftRows[$i] 36 $mColor) + '  ' + (Get-BoxLine $rightRows[$i] 36 $rBorder)
-        Write-VtOrColor $pair Gray
+        Write-VtOrColor ((Get-BoxLine $leftRows[$i] 36 $mColor) + '  ' + (Get-BoxLine $rightRows[$i] 36 $rBorder)) Gray
     }
-    $botPair = (Get-BoxBot 36 $mColor) + '  ' + (Get-BoxBot 36 $rBorder)
-    Write-VtOrColor $botPair DarkGray
+    Write-VtOrColor ((Get-BoxBot 36 $mColor) + '  ' + (Get-BoxBot 36 $rBorder)) DarkGray
     Write-Host ''
 
-    # Card de Diagnostico Visual (barras estilo Gemini CLI)
     Write-VtOrColor (Get-BoxTop 'Diagnostico visual' 74 'Border' 'White') Cyan
     $cloudBar = Get-MeterBar -Current $cloudHitsTotal -Max $cloudChecksTotal -BarLen 16 -FillKey 'Cyan'
     $cloudNote = if ($cloudHitsTotal -gt 0) { ConvertTo-Ansi ($script:G_OK + ' apps/startup Cloud') 'Cyan' } else { ConvertTo-Ansi ($script:G_DOT_E + ' nenhum detectado') 'Muted' }
@@ -1393,12 +1369,10 @@ function Show-Dashboard {
         'ATENCAO'  { ConvertTo-Ansi (($script:G_FULL * 8) + ($script:G_LIGHT * 8)) 'Yellow' }
         default    { ConvertTo-Ansi ($script:G_FULL * 16) $CheckObj.MeterKey }
     }
-    $compatLbl = ConvertTo-Ansi (Cut-Text $CheckObj.MeterText 26) $CheckObj.MeterKey -Bold
-    Write-VtOrColor (Get-BoxLine ('  Entrega (Maq x Usr) [' + $compatGlyph + '] ' + $compatLbl) 74) Gray
+    Write-VtOrColor (Get-BoxLine ('  Entrega (Maq x Usr) [' + $compatGlyph + '] ' + (ConvertTo-Ansi (Cut-Text $CheckObj.MeterText 26) $CheckObj.MeterKey -Bold)) 74) Gray
     Write-VtOrColor (Get-BoxBot 74) DarkGray
     Write-Host ''
 
-    # Card compacto de Evidencias
     $evCloudParts = @()
     foreach ($r in $cloudAppResults) {
         $short = switch -Wildcard ($r.Label) {
@@ -1412,12 +1386,10 @@ function Show-Dashboard {
         $evCloudParts += ($sym + ' ' + $txt)
     }
     foreach ($r in $cloudStartupResults) {
-        $short = Cut-Text $r.Label 12
         $sym = if ($r.Found) { ConvertTo-Ansi $script:G_OK 'Cyan' } else { ConvertTo-Ansi $script:G_DOT_E 'Muted' }
-        $txt = if ($r.Found) { ConvertTo-Ansi $short 'Text' } else { ConvertTo-Ansi $short 'Muted' }
+        $txt = if ($r.Found) { ConvertTo-Ansi (Cut-Text $r.Label 12) 'Text' } else { ConvertTo-Ansi (Cut-Text $r.Label 12) 'Muted' }
         $evCloudParts += ($sym + ' ' + $txt)
     }
-
     $evUpgParts = @(
         $(if ($sourceWas25H2)      { ConvertTo-Ansi ($script:G_DOT_F + ' SourceOS') 'Yellow' } else { ConvertTo-Ansi ($script:G_DOT_E + ' SourceOS') 'Muted' }),
         $(if ($ekb26H2PostInstall) { ConvertTo-Ansi ($script:G_DOT_F + ' eKB 26H2') 'Yellow' } else { ConvertTo-Ansi ($script:G_DOT_E + ' eKB 26H2') 'Muted' }),
@@ -1429,57 +1401,32 @@ function Show-Dashboard {
     Write-VtOrColor (Get-BoxTop 'Evidencias detectadas' 74 'Border' 'White') Cyan
     Write-VtOrColor (Get-BoxLine ('  Cloud : ' + ($evCloudParts -join '  ')) 74) Gray
     Write-VtOrColor (Get-BoxLine ('  25->26: ' + ($evUpgParts -join '  ')) 74) Gray
-    $meta = '  Host: ' + (Cut-Text $hostname 18) + ' ' + $script:G_MID + ' ' + $installedApps.Count + ' apps ' + $script:G_MID + ' ' + $startupItems.Count + ' startup ' + $script:G_MID + ' ' + ($(if ($isAdmin) { 'Admin' } else { 'Sem Admin' }))
+    $meta = '  Host: ' + (Cut-Text $hostname 18) + ' ' + $script:G_MID + ' ' + $installedApps.Count + ' apps ' + $script:G_MID + ' ' + $startupItems.Count + ' startup ' + $script:G_MID + ' Admin'
     Write-VtOrColor (Get-BoxLine (ConvertTo-Ansi $meta 'Muted') 74) DarkGray
     Write-VtOrColor (Get-BoxBot 74) DarkGray
 
     if (-not [string]::IsNullOrWhiteSpace($StatusMessage)) {
         Write-VtOrColor ('  ' + (ConvertTo-Ansi $StatusMessage 'Green')) Green
-    } else {
-        Write-Host ''
-    }
+    } else { Write-Host '' }
 
     $footer = '  ' +
-        (ConvertTo-Ansi '[L]' 'Cyan' -Bold) + ' Log   ' +
-        (ConvertTo-Ansi '[S]' 'Cyan' -Bold) + ' Salvar .txt   ' +
-        (ConvertTo-Ansi '[U]' 'Cyan' -Bold) + ' Trocar usr   ' +
-        (ConvertTo-Ansi '[Enter/C]' 'Green' -Bold) + ' Checklist Field   ' +
+        (ConvertTo-Ansi '[Enter/I]' 'Green' -Bold) + ' Instalar  ' +
+        (ConvertTo-Ansi '[C]' 'Cyan' -Bold) + ' Checklist  ' +
+        (ConvertTo-Ansi '[L]' 'Cyan' -Bold) + ' Log  ' +
+        (ConvertTo-Ansi '[S]' 'Cyan' -Bold) + ' .txt  ' +
+        (ConvertTo-Ansi '[U]' 'Cyan' -Bold) + ' Usr  ' +
         (ConvertTo-Ansi '[Q]' 'Muted' -Bold) + ' Sair'
     Write-VtOrColor $footer White
 }
 
-function Save-ReportTxt {
-    try {
-        $desktop = [Environment]::GetFolderPath('Desktop')
-        if ([string]::IsNullOrWhiteSpace($desktop) -or -not (Test-Path -LiteralPath $desktop)) {
-            $desktop = Join-Path $env:USERPROFILE 'Desktop'
-        }
-        if ([string]::IsNullOrWhiteSpace($desktop) -or -not (Test-Path -LiteralPath $desktop)) {
-            $desktop = $env:TEMP
-        }
-        $safeHost = ($hostname -replace '[^a-zA-Z0-9_-]', '_')
-        $safeSerial = ($serial -replace '[^a-zA-Z0-9_-]', '_')
-        $stamp = (Get-Date).ToString('yyyyMMdd_HHmmss')
-        $outPath = Join-Path $desktop ('Relatorio_' + $safeHost + '_' + $safeSerial + '_' + $stamp + '.txt')
-        [IO.File]::WriteAllLines($outPath, $script:ReportLines.ToArray(), [Text.UTF8Encoding]::new($true))
-        return ($script:G_OK + ' Salvo em: ' + (Cut-Text $outPath 56))
-    } catch {
-        return '! Nao foi possivel salvar o arquivo .txt.'
-    }
-}
-
 # ==============================================================================
-# 13. CONFIRMACAO DE DIVERGENCIA + CHECKLIST HUMANO (FIELD)
+# 3. TRAVA DE DIVERGENCIA + CHECKLIST HUMANO (FIELD)
 # ==============================================================================
-$script:DivergenceOverrideNote = ''
-$script:ChecklistResults = New-Object 'System.Collections.Generic.List[object]'
-
 function Get-DivergenceDetails {
     param([object]$UserObj, [object]$CheckObj)
     $reasons = New-Object 'System.Collections.Generic.List[string]'
     $exp = if ($null -ne $UserObj) { $UserObj.ExpectedType } else { 'NAO_INFORMADO' }
     $mixedApps = ($normalHitsTotal -gt 0 -and $cloudHitsTotal -gt 0)
-
     if ($exp -in @('CLOUD', 'NORMAL') -and $machineClass -in @('CLOUD', 'NORMAL') -and $machineClass -ne $exp) {
         $reasons.Add('Perfil divergente: usuario espera ' + $exp + ', mas a maquina e ' + $machineShortType + '.') | Out-Null
     }
@@ -1492,46 +1439,20 @@ function Get-DivergenceDetails {
     if ($CheckObj.Status -eq 'ATENCAO' -and $machineClass -eq 'INCERTO') {
         $reasons.Add('Classificacao incerta (' + $machineShortType + '): ' + $verdictSummary) | Out-Null
     }
-    if ($reasons.Count -eq 0) {
-        $reasons.Add($CheckObj.Subline1) | Out-Null
-    }
+    if ($reasons.Count -eq 0) { $reasons.Add($CheckObj.Subline1) | Out-Null }
     return @($reasons)
-}
-
-function Show-ReportViewer {
-    param([object]$CheckObj)
-    try { Clear-Host } catch {}
-    foreach ($ln in $script:ReportLines) {
-        if ($ln -match '^\|\s*(VEREDITO|ENTREGA|RESUMO)') { Write-Host $ln -ForegroundColor $CheckObj.Fallback }
-        elseif ($ln -match '^===') { Write-Host $ln -ForegroundColor DarkGray }
-        elseif ($ln -match '^\s+[0-5]B?\.\s+') { Write-Host $ln -ForegroundColor White }
-        elseif ($ln -match '^\s+\*\*\*') { Write-Host $ln -ForegroundColor Yellow }
-        elseif ($ln -match '^\s+\[OK\]') { Write-Host $ln -ForegroundColor Green }
-        elseif ($ln -match '^\s+\[PENDENTE\]') { Write-Host $ln -ForegroundColor DarkYellow }
-        elseif ($ln -match '^\s+\[SIM\]') { Write-Host $ln -ForegroundColor Cyan }
-        elseif ($ln -match '^\s+\[ATIVO') { Write-Host $ln -ForegroundColor Green }
-        elseif ($ln -match '^\s+\[DESATIVADO') { Write-Host $ln -ForegroundColor DarkYellow }
-        else { Write-Host $ln -ForegroundColor Gray }
-    }
-    Write-Host ''
-    [void](Read-Host '  Pressione Enter para voltar')
 }
 
 function Confirm-DivergenceIfNeeded {
     param([object]$UserObj, [object]$CheckObj)
     $script:DivergenceOverrideNote = ''
-    if ($CheckObj.Status -notin @('DIVERGE', 'ATENCAO')) {
-        return 'CONTINUE'
-    }
+    if ($CheckObj.Status -notin @('DIVERGE', 'ATENCAO')) { return 'CONTINUE' }
 
     if ($CheckObj.ShouldBeep) {
-        try {
-            [Console]::Beep(620, 180)
-            [Console]::Beep(420, 220)
-        } catch {}
+        try { [Console]::Beep(620, 180); [Console]::Beep(420, 220) } catch {}
     }
 
-    $reasons = @(Get-DivergenceDetails -UserObj $UserObj -CheckObj $CheckObj)
+    $reasons   = @(Get-DivergenceDetails -UserObj $UserObj -CheckObj $CheckObj)
     $boxBorder = if ($CheckObj.Status -eq 'DIVERGE') { 'Red' } else { 'Yellow' }
     $boxBg     = if ($CheckObj.Status -eq 'DIVERGE') { 'BgRed' } else { 'BgAmber' }
     $boxFall   = if ($CheckObj.Status -eq 'DIVERGE') { [ConsoleColor]::Red } else { [ConsoleColor]::Yellow }
@@ -1540,130 +1461,184 @@ function Confirm-DivergenceIfNeeded {
     while ($true) {
         try { Clear-Host } catch {}
         Write-Host ''
-        $hdr = '  ' + $script:G_STAR + ' BATFASTDB4  ' + $script:G_MID + '  Alerta antes de prosseguir'
-        Write-GradientLine -Text $hdr -FallbackColor Cyan -Bold
+        Write-GradientLine -Text ('  ' + $script:G_STAR + ' BATFASTDB4  ' + $script:G_MID + '  Alerta antes de prosseguir') -FallbackColor Cyan -Bold
         Write-Host ''
-
         Write-VtOrColor (Get-BoxTop $boxTitle 74 $boxBorder $boxBorder) $boxFall
         Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi (Cut-Text $CheckObj.Headline 68) $boxBorder -Bold)) 74 $boxBorder $boxBg) $boxFall
         Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi ('Hostname: ' + $hostname + '  |  BIOS Serial: ' + $serial) 'White')) 74 $boxBorder $boxBg) $boxFall
         Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi ('Maquina : ' + $machineShortType + '  |  Win ' + $displayVersion + ' (' + $fullBuild + ')') 'Text')) 74 $boxBorder $boxBg) $boxFall
         if ($null -ne $UserObj -and $UserObj.Source -ne 'Consulta') {
-            $uInfo = 'Usuario : ' + (Cut-Text $UserObj.Nome 26) + '  |  Esperado: ' + $UserObj.ExpectedType
-            Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi $uInfo 'Text')) 74 $boxBorder $boxBg) $boxFall
+            Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi ('Usuario : ' + (Cut-Text $UserObj.Nome 26) + '  |  Esperado: ' + $UserObj.ExpectedType) 'Text')) 74 $boxBorder $boxBg) $boxFall
         }
         Write-VtOrColor (Get-BoxBot 74 $boxBorder) $boxFall
         Write-Host ''
 
         Write-VtOrColor (Get-BoxTop 'Detalhes encontrados' 74 'Border' 'White') Cyan
         foreach ($r in $reasons) {
-            $line1 = Cut-Text $r 66
-            Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi $script:G_FAIL $boxBorder -Bold) + ' ' + (ConvertTo-Ansi $line1 'White')) 74) Gray
+            Write-VtOrColor (Get-BoxLine ('  ' + (ConvertTo-Ansi $script:G_FAIL $boxBorder -Bold) + ' ' + (ConvertTo-Ansi (Cut-Text $r 66) 'White')) 74) Gray
             if ($r.Length -gt 66) {
-                $rest = $r.Substring(66).Trim()
-                Write-VtOrColor (Get-BoxLine ('    ' + (ConvertTo-Ansi (Cut-Text $rest 66) 'Muted')) 74) Gray
+                Write-VtOrColor (Get-BoxLine ('    ' + (ConvertTo-Ansi (Cut-Text ($r.Substring(66).Trim()) 66) 'Muted')) 74) Gray
             }
         }
         Write-VtOrColor (Get-BoxBot 74) DarkGray
         Write-Host ''
 
-        $q1 = (Read-Host '  Deseja continuar mesmo assim? [S] Sim  /  [N] Nao  /  [L] Log  /  [U] Trocar usr').Trim()
-        if ($q1 -match '^(?i)(l|log|ver)$') {
-            Show-ReportViewer -CheckObj $CheckObj
-            continue
-        }
-        if ($q1 -match '^(?i)(u|usr|usuario|trocar)$') {
-            return 'CHANGE_USER'
-        }
+        $q1 = (Read-Host '  Continuar mesmo assim? [S] Sim  /  [N] Nao  /  [L] Log  /  [U] Trocar usr').Trim()
+        if ($q1 -match '^(?i)(l|log|ver)$') { Show-ReportViewer -CheckObj $CheckObj; continue }
+        if ($q1 -match '^(?i)(u|usr|usuario|trocar)$') { return 'CHANGE_USER' }
         if ($q1 -match '^(?i)(s|sim|y|yes)$') {
             Write-Host ''
             Write-VtOrColor ('  ' + (ConvertTo-Ansi 'CONFIRMACAO OBRIGATORIA:' $boxBorder -Bold) + ' ' + (ConvertTo-Ansi 'Voce assumira o risco de prosseguir com divergencia.' 'Text')) $boxFall
-            $q2 = (Read-Host '  Digite CONFIRMAR para continuar mesmo assim (ou Enter para cancelar)').Trim()
+            $q2 = (Read-Host '  Digite CONFIRMAR para prosseguir (ou Enter para cancelar)').Trim()
             if ($q2.ToUpperInvariant() -eq 'CONFIRMAR') {
                 $script:DivergenceOverrideNote = 'DIVERGENCIA/ALERTA CONFIRMADO MANUALMENTE pelo Field em ' + (Format-DateBR (Get-Date))
                 Build-ReportLines -UserObj $UserObj -CheckObj $CheckObj
                 return 'CONTINUE'
             }
-            Write-VtOrColor ('  ' + (ConvertTo-Ansi 'Confirmacao cancelada. Nada foi alterado.' 'Yellow')) Yellow
-            Start-Sleep -Milliseconds 900
+            Write-VtOrColor ('  ' + (ConvertTo-Ansi 'Confirmacao cancelada.' 'Yellow')) Yellow
+            Start-Sleep -Milliseconds 800
             continue
         }
-
-        # Qualquer outra resposta (N / Enter) -> oferece opcoes seguras antes de encerrar
         Write-Host ''
         $qAbort = (Read-Host '  [U] Trocar usuario   [L] Ver log   [S] Salvar .txt   [Enter] Encerrar').Trim()
-        if ($qAbort -match '^(?i)(u|usr|usuario|trocar)$') {
-            return 'CHANGE_USER'
-        } elseif ($qAbort -match '^(?i)(l|log|ver)$') {
-            Show-ReportViewer -CheckObj $CheckObj
-            continue
-        } elseif ($qAbort -match '^(?i)(s|sim|salvar)$') {
-            $savedMsg = Save-ReportTxt
-            Write-VtOrColor ('  ' + (ConvertTo-Ansi $savedMsg 'Green')) Green
+        if ($qAbort -match '^(?i)(u|usr|usuario|trocar)$') { return 'CHANGE_USER' }
+        elseif ($qAbort -match '^(?i)(l|log|ver)$') { Show-ReportViewer -CheckObj $CheckObj; continue }
+        elseif ($qAbort -match '^(?i)(s|sim|salvar)$') {
+            Write-VtOrColor ('  ' + (ConvertTo-Ansi (Save-ReportTxt) 'Green')) Green
             Start-Sleep -Milliseconds 1400
             return 'ABORT'
-        } else {
-            return 'ABORT'
+        } else { return 'ABORT' }
+    }
+}
+
+function Resolve-FirstExistingPath {
+    param([string[]]$Candidates)
+    foreach ($p in $Candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($p) -and (Test-Path -LiteralPath $p)) {
+            return $p
         }
     }
+    return ''
+}
+
+function Get-AppVerifyTargets {
+    param([string]$TaskName)
+    $pf64 = $env:ProgramFiles
+    $pf86 = ${env:ProgramFiles(x86)}
+    $dlBt = Join-Path (Join-Path $env:USERPROFILE 'Downloads') 'Agente Beyond 0909'
+
+    if ($TaskName -match '(?i)beyond') {
+        $loc = Resolve-FirstExistingPath @(
+            (Join-Path $pf64 'Avecto\Privilege Guard Client\PGHook.dll'),
+            (Join-Path $pf64 'Avecto\Privilege Guard Client'),
+            (Join-Path $pf86 'Avecto\Privilege Guard Client'),
+            (Join-Path $pf64 'BeyondTrust'),
+            (Join-Path $pf86 'BeyondTrust'),
+            $dlBt
+        )
+        return [PSCustomObject]@{ LocalPath = $loc; AppsTarget = 'ms-settings:appsfeatures'; AppsLabel = 'Apps'; LocalHint = 'Pasta BeyondTrust / Avecto' }
+    }
+    if ($TaskName -match '(?i)office') {
+        $loc = Resolve-FirstExistingPath @(
+            (Join-Path $pf64 'Microsoft Office\Office15\WINWORD.EXE'),
+            (Join-Path $pf86 'Microsoft Office\Office15\WINWORD.EXE'),
+            (Join-Path $pf64 'Microsoft Office\Office15'),
+            (Join-Path $pf86 'Microsoft Office\Office15'),
+            (Join-Path $pf64 'Microsoft Office\root\Office16\WINWORD.EXE'),
+            (Join-Path $pf86 'Microsoft Office\root\Office16\WINWORD.EXE')
+        )
+        return [PSCustomObject]@{ LocalPath = $loc; AppsTarget = 'ms-settings:appsfeatures'; AppsLabel = 'Apps'; LocalHint = 'Pasta Office 2013' }
+    }
+    if ($TaskName -match '(?i)visio') {
+        $loc = Resolve-FirstExistingPath @(
+            (Join-Path $pf64 'Microsoft Office\Office15\VISIO.EXE'),
+            (Join-Path $pf86 'Microsoft Office\Office15\VISIO.EXE'),
+            (Join-Path $pf64 'Microsoft Office\Office15'),
+            (Join-Path $pf86 'Microsoft Office\Office15')
+        )
+        return [PSCustomObject]@{ LocalPath = $loc; AppsTarget = 'ms-settings:appsfeatures'; AppsLabel = 'Apps'; LocalHint = 'Pasta Visio 2013' }
+    }
+    if ($TaskName -match '(?i)project') {
+        $loc = Resolve-FirstExistingPath @(
+            (Join-Path $pf64 'Microsoft Office\Office15\WINPROJ.EXE'),
+            (Join-Path $pf86 'Microsoft Office\Office15\WINPROJ.EXE'),
+            (Join-Path $pf64 'Microsoft Office\Office15'),
+            (Join-Path $pf86 'Microsoft Office\Office15')
+        )
+        return [PSCustomObject]@{ LocalPath = $loc; AppsTarget = 'ms-settings:appsfeatures'; AppsLabel = 'Apps'; LocalHint = 'Pasta Project 2013' }
+    }
+    if ($TaskName -match '(?i)printer|cloudprinter') {
+        return [PSCustomObject]@{ LocalPath = ''; AppsTarget = 'ms-settings:printers'; AppsLabel = 'Impressoras'; LocalHint = 'Sem pasta local (Impressora)' }
+    }
+    if ($TaskName -match '(?i)chrome') {
+        $ch = Find-ChromeExe
+        $loc = if ($ch) { $ch } else { '' }
+        return [PSCustomObject]@{ LocalPath = $loc; AppsTarget = 'ms-settings:defaultapps'; AppsLabel = 'Padrao'; LocalHint = 'Pasta Google Chrome' }
+    }
+    return [PSCustomObject]@{ LocalPath = ''; AppsTarget = 'ms-settings:appsfeatures'; AppsLabel = 'Apps'; LocalHint = 'Verificar em Apps Instalados' }
 }
 
 function Get-FieldChecklistItems {
     param([object]$UserObj)
-
-    $appTip = 'Confira apps padrao (Chrome, Office, BeyondTrust, CrowdStrike)'
-    if ($machineClass -eq 'CLOUD') {
-        $appTip = 'Cloud: confirme Yubico Auth, YubiKey CLI, VirtualBox e apps padrao'
-    }
-    $extraReq = @()
-    if ($null -ne $UserObj) {
-        if ($UserObj.PSObject.Properties['BeyondTrust'] -and -not [string]::IsNullOrWhiteSpace($UserObj.BeyondTrust)) {
-            $extraReq += ('BT: ' + $UserObj.BeyondTrust)
-        }
-        if ($UserObj.PSObject.Properties['PacoteOffice'] -and -not [string]::IsNullOrWhiteSpace($UserObj.PacoteOffice)) {
-            $extraReq += ('Office: ' + $UserObj.PacoteOffice)
-        }
-        if ($UserObj.PSObject.Properties['WebAgent'] -and -not [string]::IsNullOrWhiteSpace($UserObj.WebAgent)) {
-            $extraReq += ('WebAgent: ' + $UserObj.WebAgent)
-        }
-    }
-    if ($extraReq.Count -gt 0) {
-        $appTip = 'Planilha -> ' + ($extraReq -join ' | ')
+    $list = New-Object 'System.Collections.Generic.List[object]'
+    if ($null -eq $script:InstallResults -or $script:InstallResults.Count -eq 0) {
+        return @()
     }
 
-    $startupTip = 'Confira programas que iniciam com o Windows'
-    if ($machineClass -eq 'CLOUD') {
-        $startupTip = 'Cloud: confirme VBoxTray e agentes de seguranca ativos'
+    $hasBeyondMain = ($null -ne ($script:InstallResults | Where-Object { $_.Task -eq 'BeyondTrust' } | Select-Object -First 1))
+    $idx = 0
+    foreach ($ir in $script:InstallResults) {
+        if ($ir.Task -eq 'Acesso WDS') { continue }
+        if ($ir.Task -eq 'BeyondTrust (copia)' -and $hasBeyondMain) { continue }
+        $idx++
+        $title = if ($ir.Task -eq 'BeyondTrust (copia)') { 'BeyondTrust' } else { $ir.Task }
+        $vt = Get-AppVerifyTargets -TaskName $title
+        $hasLocal = -not [string]::IsNullOrWhiteSpace($vt.LocalPath)
+        $list.Add([PSCustomObject]@{
+            Id         = $idx
+            Title      = $title
+            Status     = $ir.Status
+            Detail     = $ir.Detail
+            LocalPath  = $vt.LocalPath
+            HasLocal   = $hasLocal
+            AppsTarget = $vt.AppsTarget
+            AppsLabel  = $vt.AppsLabel
+            LocalHint  = if ($hasLocal) { $vt.LocalHint } else { 'Local nao encontrado (use ' + $vt.AppsLabel + ')' }
+            Target     = if ($hasLocal) { $vt.LocalPath } else { $vt.AppsTarget }
+            Opened     = $false
+            Checked    = $false
+        }) | Out-Null
     }
-
-    return @(
-        [PSCustomObject]@{ Id = 1;  Title = 'Apps Instalados (Configuracoes)';    Tip = $appTip;                                               Target = 'ms-settings:appsfeatures';   Opened = $false; Checked = $false }
-        [PSCustomObject]@{ Id = 2;  Title = 'Programas e Recursos (Painel Win32)'; Tip = 'Visao classica de instalacoes (Office, BeyondTrust, drivers)'; Target = 'appwiz.cpl';                 Opened = $false; Checked = $false }
-        [PSCustomObject]@{ Id = 3;  Title = 'Sistema / Sobre (Windows e Serial)'; Tip = 'Confirme Windows 11 Pro, versao ' + $displayVersion + ' e hostname ' + $hostname; Target = 'ms-settings:about'; Opened = $false; Checked = $false }
-        [PSCustomObject]@{ Id = 4;  Title = 'Windows Update';                      Tip = 'Verifique se nao ha atualizacoes criticas ou reinicio pendente'; Target = 'ms-settings:windowsupdate'; Opened = $false; Checked = $false }
-        [PSCustomObject]@{ Id = 5;  Title = 'Aplicativos de Inicializacao';        Tip = $startupTip;                                           Target = 'ms-settings:startupapps';    Opened = $false; Checked = $false }
-        [PSCustomObject]@{ Id = 6;  Title = 'Impressoras e Scanners';              Tip = 'Confirme CloudPrinter ou impressoras solicitadas';    Target = 'ms-settings:printers';       Opened = $false; Checked = $false }
-        [PSCustomObject]@{ Id = 7;  Title = 'Aplicativos Padrao (Navegador/PDF)';  Tip = 'Confirme Chrome / Adobe como padrao se necessario';   Target = 'ms-settings:defaultapps';    Opened = $false; Checked = $false }
-        [PSCustomObject]@{ Id = 8;  Title = 'Conta Corporativa (AD / Entra ID)';   Tip = 'Confirme vinculo corporativo (' + $joinStatus + ')';  Target = 'ms-settings:workplace';      Opened = $false; Checked = $false }
-        [PSCustomObject]@{ Id = 9;  Title = 'Gerenciador de Dispositivos';         Tip = 'Confira se nao ha driver com alerta amarelo';         Target = 'devmgmt.msc';                Opened = $false; Checked = $false }
-        [PSCustomObject]@{ Id = 10; Title = 'Servicos do Windows';                 Tip = 'Verifique CrowdStrike, KACE, BeyondTrust e agentes';  Target = 'services.msc';               Opened = $false; Checked = $false }
-    )
+    return @($list)
 }
 
 function Open-FieldChecklistItem {
     param([string]$Target)
+    if ([string]::IsNullOrWhiteSpace($Target)) { return $false }
     try {
+        if ($Target -like 'ms-settings:*') {
+            Start-Process -FilePath $Target -ErrorAction Stop | Out-Null
+            return $true
+        }
+        if ($Target -like '*.cpl' -or $Target -like '*.msc') {
+            Start-Process -FilePath $Target -ErrorAction Stop | Out-Null
+            return $true
+        }
+        if (Test-Path -LiteralPath $Target) {
+            $item = Get-Item -LiteralPath $Target -Force -ErrorAction SilentlyContinue
+            if ($null -ne $item -and -not $item.PSIsContainer) {
+                Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"' + $Target + '"') -ErrorAction Stop | Out-Null
+            } else {
+                Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $Target + '"') -ErrorAction Stop | Out-Null
+            }
+            return $true
+        }
         Start-Process -FilePath $Target -ErrorAction Stop | Out-Null
         return $true
     } catch {
         try {
-            if ($Target -like 'ms-settings:*') {
-                Start-Process -FilePath 'explorer.exe' -ArgumentList $Target -ErrorAction Stop | Out-Null
-                return $true
-            } elseif ($Target -like '*.cpl' -or $Target -like '*.msc') {
-                Start-Process -FilePath 'mmc.exe' -ArgumentList $Target -ErrorAction Stop | Out-Null
-                return $true
-            }
+            if ($Target -like 'ms-settings:*') { Start-Process -FilePath 'explorer.exe' -ArgumentList $Target -ErrorAction Stop | Out-Null; return $true }
+            elseif ($Target -like '*.cpl' -or $Target -like '*.msc') { Start-Process -FilePath 'mmc.exe' -ArgumentList $Target -ErrorAction Stop | Out-Null; return $true }
         } catch {}
         return $false
     }
@@ -1673,12 +1648,7 @@ function Save-ChecklistSnapshot {
     param([object[]]$Items, [object]$UserObj, [object]$CheckObj)
     $script:ChecklistResults.Clear()
     foreach ($it in $Items) {
-        $openedText = if ($it.Opened) { 'aberto' } else { 'nao aberto' }
-        $script:ChecklistResults.Add([PSCustomObject]@{
-            Title      = $it.Title
-            Checked    = [bool]$it.Checked
-            OpenedText = $openedText
-        }) | Out-Null
+        $script:ChecklistResults.Add([PSCustomObject]@{ Title = ($it.Title + ' [' + $it.Status + ']'); Checked = [bool]$it.Checked; OpenedText = $(if ($it.Opened) { 'aberto' } else { 'nao aberto' }) }) | Out-Null
     }
     Build-ReportLines -UserObj $UserObj -CheckObj $CheckObj
 }
@@ -1688,19 +1658,28 @@ function Show-FieldChecklistConsole {
     $items = @(Get-FieldChecklistItems -UserObj $UserObj)
     try { Clear-Host } catch {}
     Write-Host ''
-    Write-GradientLine -Text ('  ' + $script:G_STAR + ' BATFASTDB4  -  Checklist Humano (Field)') -FallbackColor Cyan -Bold
+    Write-GradientLine -Text ('  ' + $script:G_STAR + ' BATFASTDB4  -  Checklist de Apps Instalados') -FallbackColor Cyan -Bold
     Write-Host ''
+    if ($items.Count -eq 0) {
+        Write-Host '  Nenhum app foi executado para instalar nesta sessao.' -ForegroundColor Yellow
+        $openApps = (Read-Host '  Deseja abrir Apps Instalados mesmo assim? [S/N]').Trim()
+        if ($openApps -match '^(?i)(s|sim|y|yes)$') { [void](Open-FieldChecklistItem -Target 'ms-settings:appsfeatures') }
+        return @()
+    }
     foreach ($it in $items) {
-        Write-Host ('  [' + $it.Id + '/' + $items.Count + '] ' + $it.Title) -ForegroundColor Cyan
-        Write-Host ('        ' + $it.Tip) -ForegroundColor Gray
-        $op = (Read-Host '        Abrir agora? [S=Abrir / Enter=Pular]').Trim()
-        if ($op -match '^(?i)(s|sim|y|yes)$') {
-            $okOpen = Open-FieldChecklistItem -Target $it.Target
-            $it.Opened = $okOpen
-        }
-        $chk = (Read-Host '        Item verificado e OK? [S/N]').Trim()
+        Write-Host ('  [' + $it.Id + '/' + $items.Count + '] ' + $it.Title + '  (' + $it.Status + ')') -ForegroundColor Cyan
+        Write-Host ('        ' + $it.Detail) -ForegroundColor Gray
+        $op = (Read-Host '        [L] Local do arquivo   [A] Apps Instalados   [Enter] Pular').Trim()
+        if ($op -match '^(?i)l' -and $it.HasLocal) { $it.Opened = Open-FieldChecklistItem -Target $it.LocalPath }
+        elseif ($op -match '^(?i)a') { $it.Opened = Open-FieldChecklistItem -Target $it.AppsTarget }
+        $chk = (Read-Host '        App verificado e instalado OK? [S/N]').Trim()
         if ($chk -match '^(?i)(s|sim|y|yes)$') { $it.Checked = $true }
         Write-Host ''
+    }
+    $unchecked = @($items | Where-Object { -not $_.Checked }).Count
+    if ($unchecked -gt 0) {
+        Write-Host ('  [AVISO] Ainda ha ' + $unchecked + ' app(s) sem marcar como verificado.') -ForegroundColor Yellow
+        [void](Read-Host '  Pressione Enter para confirmar conclusao')
     }
     Save-ChecklistSnapshot -Items $items -UserObj $UserObj -CheckObj $CheckObj
     return $items
@@ -1709,17 +1688,13 @@ function Show-FieldChecklistConsole {
 function Show-FieldChecklistWindow {
     param([object]$UserObj, [object]$CheckObj)
     $items = @(Get-FieldChecklistItems -UserObj $UserObj)
-
     try {
         Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
         Add-Type -AssemblyName System.Drawing -ErrorAction Stop
-    } catch {
-        return (Show-FieldChecklistConsole -UserObj $UserObj -CheckObj $CheckObj)
-    }
+    } catch { return (Show-FieldChecklistConsole -UserObj $UserObj -CheckObj $CheckObj) }
 
     try {
         [System.Windows.Forms.Application]::EnableVisualStyles()
-
         $bgDark    = [System.Drawing.Color]::FromArgb(15, 23, 42)
         $bgCard    = [System.Drawing.Color]::FromArgb(30, 41, 59)
         $bgCardHi  = [System.Drawing.Color]::FromArgb(22, 54, 78)
@@ -1727,338 +1702,906 @@ function Show-FieldChecklistWindow {
         $fgLight   = [System.Drawing.Color]::FromArgb(241, 245, 249)
         $fgMuted   = [System.Drawing.Color]::FromArgb(148, 163, 184)
         $accent    = [System.Drawing.Color]::FromArgb(14, 165, 233)
+        $btnSlate  = [System.Drawing.Color]::FromArgb(51, 65, 85)
         $greenOk   = [System.Drawing.Color]::FromArgb(16, 185, 129)
         $amberWarn = [System.Drawing.Color]::FromArgb(245, 158, 11)
         $redAlert  = [System.Drawing.Color]::FromArgb(239, 68, 68)
 
-        $statusColor = switch ($CheckObj.Status) {
-            'LIBERADO' { $greenOk }
-            'DIVERGE'  { $redAlert }
-            'ATENCAO'  { $amberWarn }
-            default    { $accent }
-        }
-        $statusBadge = if ($script:DivergenceOverrideNote) {
-            'DIVERGENCIA CONFIRMADA'
-        } else {
-            $CheckObj.Status
-        }
+        $statusColor = switch ($CheckObj.Status) { 'LIBERADO' { $greenOk } 'DIVERGE' { $redAlert } 'ATENCAO' { $amberWarn } default { $accent } }
+        $statusBadge = if ($script:DivergenceOverrideNote) { 'DIVERGENCIA CONFIRMADA' } else { $CheckObj.Status }
+        $totalItems  = $items.Count
+        $winHeight   = if ($totalItems -eq 0) { 350 } else { [Math]::Min(640, [Math]::Max(390, 260 + ($totalItems * 66))) }
 
         $form = New-Object System.Windows.Forms.Form
-        $form.Text = 'BATFASTDB4 - Checklist Humano (Field)'
-        $form.Size = New-Object System.Drawing.Size(560, 680)
-        $form.MinimumSize = New-Object System.Drawing.Size(520, 560)
-        $form.BackColor = $bgDark
-        $form.ForeColor = $fgLight
-        $form.TopMost = $true
+        $form.Text = 'BATFASTDB4 - Checklist de Apps Instalados'
+        $form.Size = New-Object System.Drawing.Size(580, $winHeight)
+        $form.MinimumSize = New-Object System.Drawing.Size(540, 320)
+        $form.BackColor = $bgDark; $form.ForeColor = $fgLight; $form.TopMost = $true
         $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
         $form.StartPosition = 'Manual'
         $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-        $posX = [Math]::Max(10, $wa.Right - $form.Width - 16)
-        $posY = [Math]::Max(10, $wa.Top + 20)
-        $form.Location = New-Object System.Drawing.Point($posX, $posY)
+        $form.Location = New-Object System.Drawing.Point([Math]::Max(10, $wa.Right - $form.Width - 16), [Math]::Max(10, $wa.Top + 20))
 
-        # Cabecalho
         $hdrPanel = New-Object System.Windows.Forms.Panel
-        $hdrPanel.Dock = 'Top'
-        $hdrPanel.Height = if ($script:DivergenceOverrideNote) { 104 } else { 78 }
-        $hdrPanel.BackColor = $bgCard
-        $hdrPanel.Padding = New-Object System.Windows.Forms.Padding(12, 8, 12, 8)
+        $hdrPanel.Dock = 'Top'; $hdrPanel.Height = if ($script:DivergenceOverrideNote) { 100 } else { 74 }
+        $hdrPanel.BackColor = $bgCard; $hdrPanel.Padding = New-Object System.Windows.Forms.Padding(12, 8, 12, 8)
         $form.Controls.Add($hdrPanel)
 
         $lblTitle = New-Object System.Windows.Forms.Label
-        $lblTitle.Text = 'Checklist Humano - Verificacao Field'
+        $lblTitle.Text = 'Checklist - Apps Instalados'
         $lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
-        $lblTitle.ForeColor = $fgLight
-        $lblTitle.Location = New-Object System.Drawing.Point(14, 10)
-        $lblTitle.AutoSize = $true
+        $lblTitle.ForeColor = $fgLight; $lblTitle.Location = New-Object System.Drawing.Point(14, 10); $lblTitle.AutoSize = $true
         $hdrPanel.Controls.Add($lblTitle)
 
         $lblBadge = New-Object System.Windows.Forms.Label
-        $lblBadge.Text = $statusBadge
-        $lblBadge.Font = New-Object System.Drawing.Font('Segoe UI', 8, [System.Drawing.FontStyle]::Bold)
-        $lblBadge.ForeColor = $statusColor
-        $lblBadge.Location = New-Object System.Drawing.Point(345, 14)
-        $lblBadge.Width = 185
-        $lblBadge.TextAlign = 'MiddleRight'
+        $lblBadge.Text = $statusBadge; $lblBadge.Font = New-Object System.Drawing.Font('Segoe UI', 8, [System.Drawing.FontStyle]::Bold)
+        $lblBadge.ForeColor = $statusColor; $lblBadge.Location = New-Object System.Drawing.Point(360, 14)
+        $lblBadge.Width = 188; $lblBadge.TextAlign = 'MiddleRight'
         $hdrPanel.Controls.Add($lblBadge)
 
         $lblMeta = New-Object System.Windows.Forms.Label
         $lblMeta.Text = ('Host: ' + $hostname + '  |  Serial: ' + $serial + '  |  Maq: ' + $machineShortType)
-        $lblMeta.ForeColor = $fgMuted
-        $lblMeta.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
-        $lblMeta.Location = New-Object System.Drawing.Point(15, 36)
-        $lblMeta.Width = 515
+        $lblMeta.ForeColor = $fgMuted; $lblMeta.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
+        $lblMeta.Location = New-Object System.Drawing.Point(15, 36); $lblMeta.Width = 535
         $hdrPanel.Controls.Add($lblMeta)
 
-        $uSummary = 'Usuario: ' + (Cut-Text $UserObj.Nome 28) + '  |  Esperado: ' + $UserObj.ExpectedType
-        $lblUser = New-Object System.Windows.Forms.Label
-        $lblUser.Text = $uSummary
-        $lblUser.ForeColor = $fgLight
-        $lblUser.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
-        $lblUser.Location = New-Object System.Drawing.Point(15, 55)
-        $lblUser.Width = 515
-        $hdrPanel.Controls.Add($lblUser)
+        $lblSub = New-Object System.Windows.Forms.Label
+        $lblSub.Text = 'Confira se cada app executado aparece instalado (Local do arquivo ou Apps).'
+        $lblSub.ForeColor = $fgLight; $lblSub.Font = New-Object System.Drawing.Font('Segoe UI', 8.3)
+        $lblSub.Location = New-Object System.Drawing.Point(15, 53); $lblSub.Width = 535
+        $hdrPanel.Controls.Add($lblSub)
 
         if ($script:DivergenceOverrideNote) {
             $lblWarn = New-Object System.Windows.Forms.Label
-            $lblWarn.Text = 'AVISO: Divergencia confirmada manualmente pelo Field. Confira tudo com atencao!'
-            $lblWarn.BackColor = $bgWarn
-            $lblWarn.ForeColor = $amberWarn
+            $lblWarn.Text = 'AVISO: Divergencia confirmada manualmente pelo Field.'
+            $lblWarn.BackColor = $bgWarn; $lblWarn.ForeColor = $amberWarn
             $lblWarn.Font = New-Object System.Drawing.Font('Segoe UI', 8, [System.Drawing.FontStyle]::Bold)
-            $lblWarn.Location = New-Object System.Drawing.Point(14, 76)
-            $lblWarn.Size = New-Object System.Drawing.Size(514, 21)
-            $lblWarn.TextAlign = 'MiddleLeft'
-            $lblWarn.Padding = New-Object System.Windows.Forms.Padding(6, 0, 0, 0)
+            $lblWarn.Location = New-Object System.Drawing.Point(14, 73); $lblWarn.Size = New-Object System.Drawing.Size(534, 20)
+            $lblWarn.TextAlign = 'MiddleLeft'; $lblWarn.Padding = New-Object System.Windows.Forms.Padding(6, 0, 0, 0)
             $hdrPanel.Controls.Add($lblWarn)
         }
 
-        # Barra de progresso e botao guiado "Abrir 1 por 1"
         $topCtrl = New-Object System.Windows.Forms.Panel
-        $topCtrl.Dock = 'Top'
-        $topCtrl.Height = 64
-        $topCtrl.BackColor = $bgDark
+        $topCtrl.Dock = 'Top'; $topCtrl.Height = 62; $topCtrl.BackColor = $bgDark
         $form.Controls.Add($topCtrl)
 
         $lblProg = New-Object System.Windows.Forms.Label
-        $lblProg.Text = 'Verificados: 0 / ' + $items.Count
-        $lblProg.ForeColor = $fgLight
+        $lblProg.Text = ('Verificados: 0 / ' + $totalItems); $lblProg.ForeColor = $fgLight
         $lblProg.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-        $lblProg.Location = New-Object System.Drawing.Point(15, 10)
-        $lblProg.AutoSize = $true
+        $lblProg.Location = New-Object System.Drawing.Point(15, 9); $lblProg.AutoSize = $true
         $topCtrl.Controls.Add($lblProg)
 
         $progBar = New-Object System.Windows.Forms.ProgressBar
-        $progBar.Location = New-Object System.Drawing.Point(15, 33)
-        $progBar.Size = New-Object System.Drawing.Size(315, 18)
-        $progBar.Minimum = 0
-        $progBar.Maximum = $items.Count
-        $progBar.Value = 0
+        $progBar.Location = New-Object System.Drawing.Point(15, 32); $progBar.Size = New-Object System.Drawing.Size(220, 18)
+        $progBar.Minimum = 0; $progBar.Maximum = [Math]::Max(1, $totalItems); $progBar.Value = 0
         $topCtrl.Controls.Add($progBar)
 
+        $btnAllApps = New-Object System.Windows.Forms.Button
+        $btnAllApps.Text = 'Apps Instalados'
+        $btnAllApps.Location = New-Object System.Drawing.Point(248, 17); $btnAllApps.Size = New-Object System.Drawing.Size(124, 34)
+        $btnAllApps.BackColor = $btnSlate; $btnAllApps.ForeColor = $fgLight
+        $btnAllApps.FlatStyle = 'Flat'; $btnAllApps.FlatAppearance.BorderSize = 0
+        $btnAllApps.Font = New-Object System.Drawing.Font('Segoe UI', 8.5, [System.Drawing.FontStyle]::Bold)
+        $btnAllApps.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $btnAllApps.Add_Click({
+            [void](Open-FieldChecklistItem -Target 'ms-settings:appsfeatures')
+        })
+        $topCtrl.Controls.Add($btnAllApps)
+
         $btnNext = New-Object System.Windows.Forms.Button
-        $btnNext.Text = 'Iniciar 1 por 1 (1/' + $items.Count + ')'
-        $btnNext.Location = New-Object System.Drawing.Point(344, 18)
-        $btnNext.Size = New-Object System.Drawing.Size(184, 34)
-        $btnNext.BackColor = $accent
+        $btnNext.Text = if ($totalItems -gt 0) { 'Iniciar 1 por 1 (1/' + $totalItems + ')' } else { 'Sem apps' }
+        $btnNext.Enabled = ($totalItems -gt 0)
+        $btnNext.Location = New-Object System.Drawing.Point(380, 17); $btnNext.Size = New-Object System.Drawing.Size(168, 34)
+        $btnNext.BackColor = if ($totalItems -gt 0) { $accent } else { $btnSlate }
         $btnNext.ForeColor = [System.Drawing.Color]::White
-        $btnNext.FlatStyle = 'Flat'
-        $btnNext.FlatAppearance.BorderSize = 0
-        $btnNext.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+        $btnNext.FlatStyle = 'Flat'; $btnNext.FlatAppearance.BorderSize = 0
+        $btnNext.Font = New-Object System.Drawing.Font('Segoe UI', 8.5, [System.Drawing.FontStyle]::Bold)
         $btnNext.Cursor = [System.Windows.Forms.Cursors]::Hand
         $topCtrl.Controls.Add($btnNext)
 
-        # Rodape
         $botPanel = New-Object System.Windows.Forms.Panel
-        $botPanel.Dock = 'Bottom'
-        $botPanel.Height = 62
-        $botPanel.BackColor = $bgCard
+        $botPanel.Dock = 'Bottom'; $botPanel.Height = 62; $botPanel.BackColor = $bgCard
         $form.Controls.Add($botPanel)
 
         $lblSaveMsg = New-Object System.Windows.Forms.Label
-        $lblSaveMsg.Text = 'Dica: clique em "Iniciar 1 por 1" para abrir cada tela e marque OK.'
-        $lblSaveMsg.ForeColor = $fgMuted
-        $lblSaveMsg.Font = New-Object System.Drawing.Font('Segoe UI', 8)
-        $lblSaveMsg.Location = New-Object System.Drawing.Point(14, 7)
-        $lblSaveMsg.Size = New-Object System.Drawing.Size(514, 16)
+        $lblSaveMsg.Text = if ($totalItems -gt 0) { 'Clique em "Iniciar 1 por 1", "Local" ou "Apps" e marque OK.' } else { 'Nenhum app foi instalado nesta sessao.' }
+        $lblSaveMsg.ForeColor = $fgMuted; $lblSaveMsg.Font = New-Object System.Drawing.Font('Segoe UI', 8)
+        $lblSaveMsg.Location = New-Object System.Drawing.Point(14, 7); $lblSaveMsg.Size = New-Object System.Drawing.Size(534, 16)
         $botPanel.Controls.Add($lblSaveMsg)
 
         $btnSave = New-Object System.Windows.Forms.Button
-        $btnSave.Text = 'Salvar .txt'
-        $btnSave.Location = New-Object System.Drawing.Point(14, 26)
-        $btnSave.Size = New-Object System.Drawing.Size(130, 28)
-        $btnSave.BackColor = [System.Drawing.Color]::FromArgb(51, 65, 85)
-        $btnSave.ForeColor = $fgLight
-        $btnSave.FlatStyle = 'Flat'
-        $btnSave.FlatAppearance.BorderSize = 0
-        $btnSave.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $btnSave.Text = 'Salvar .txt'; $btnSave.Location = New-Object System.Drawing.Point(14, 26); $btnSave.Size = New-Object System.Drawing.Size(130, 28)
+        $btnSave.BackColor = $btnSlate; $btnSave.ForeColor = $fgLight
+        $btnSave.FlatStyle = 'Flat'; $btnSave.FlatAppearance.BorderSize = 0; $btnSave.Cursor = [System.Windows.Forms.Cursors]::Hand
         $botPanel.Controls.Add($btnSave)
 
         $btnClose = New-Object System.Windows.Forms.Button
-        $btnClose.Text = 'Concluir Checklist'
-        $btnClose.Location = New-Object System.Drawing.Point(344, 26)
-        $btnClose.Size = New-Object System.Drawing.Size(184, 28)
-        $btnClose.BackColor = $greenOk
-        $btnClose.ForeColor = [System.Drawing.Color]::White
-        $btnClose.FlatStyle = 'Flat'
-        $btnClose.FlatAppearance.BorderSize = 0
+        $btnClose.Text = 'Concluir Checklist'; $btnClose.Location = New-Object System.Drawing.Point(364, 26); $btnClose.Size = New-Object System.Drawing.Size(184, 28)
+        $btnClose.BackColor = $greenOk; $btnClose.ForeColor = [System.Drawing.Color]::White
+        $btnClose.FlatStyle = 'Flat'; $btnClose.FlatAppearance.BorderSize = 0
         $btnClose.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
         $btnClose.Cursor = [System.Windows.Forms.Cursors]::Hand
         $botPanel.Controls.Add($btnClose)
 
-        # Lista rolavel dos itens
         $listPanel = New-Object System.Windows.Forms.Panel
-        $listPanel.Dock = 'Fill'
-        $listPanel.AutoScroll = $true
-        $listPanel.BackColor = $bgDark
+        $listPanel.Dock = 'Fill'; $listPanel.AutoScroll = $true; $listPanel.BackColor = $bgDark
         $listPanel.Padding = New-Object System.Windows.Forms.Padding(12, 4, 12, 8)
         $form.Controls.Add($listPanel)
         $listPanel.BringToFront()
 
         $rowState = New-Object 'System.Collections.Generic.List[object]'
         $script:CurrentStepIdx = 0
+        $script:AllowChecklistClose = $false
 
         $refreshProgress = {
             $doneCount = 0
             for ($k = 0; $k -lt $items.Count; $k++) {
                 if ($items[$k].Checked) { $doneCount++ }
                 $st = $rowState[$k]
-                if ($items[$k].Checked) {
-                    $st.Panel.BackColor = [System.Drawing.Color]::FromArgb(16, 48, 38)
-                } elseif ($k -eq $script:CurrentStepIdx -and $items[$k].Opened) {
-                    $st.Panel.BackColor = $bgCardHi
-                } else {
-                    $st.Panel.BackColor = $bgCard
-                }
+                if ($items[$k].Checked) { $st.Panel.BackColor = [System.Drawing.Color]::FromArgb(16, 48, 38) }
+                elseif ($k -eq $script:CurrentStepIdx -and $items[$k].Opened) { $st.Panel.BackColor = $bgCardHi }
+                else { $st.Panel.BackColor = $bgCard }
             }
             $progBar.Value = $doneCount
-            $lblProg.Text = 'Verificados: ' + $doneCount + ' / ' + $items.Count
-
+            $lblProg.Text = ('Verificados: ' + $doneCount + ' / ' + $items.Count)
             $nextIdx = -1
-            for ($k = 0; $k -lt $items.Count; $k++) {
-                if (-not $items[$k].Opened) { $nextIdx = $k; break }
-            }
-            if ($nextIdx -ge 0) {
-                if ($nextIdx -eq 0) {
-                    $btnNext.Text = 'Iniciar 1 por 1 (1/' + $items.Count + ')'
-                } else {
-                    $btnNext.Text = 'Abrir proximo (' + ($nextIdx + 1) + '/' + $items.Count + ')'
-                }
+            for ($k = 0; $k -lt $items.Count; $k++) { if (-not $items[$k].Opened) { $nextIdx = $k; break } }
+            if ($items.Count -eq 0) {
+                $btnNext.Text = 'Sem apps'; $btnNext.BackColor = $btnSlate
+            } elseif ($nextIdx -ge 0) {
+                $btnNext.Text = if ($nextIdx -eq 0) { 'Iniciar 1 por 1 (1/' + $items.Count + ')' } else { 'Abrir proximo (' + ($nextIdx + 1) + '/' + $items.Count + ')' }
                 $btnNext.BackColor = $accent
             } else {
-                $btnNext.Text = 'Todos ja abertos!'
-                $btnNext.BackColor = [System.Drawing.Color]::FromArgb(71, 85, 105)
+                $btnNext.Text = 'Todos ja abertos!'; $btnNext.BackColor = [System.Drawing.Color]::FromArgb(71, 85, 105)
             }
         }
 
-        $yPos = 4
-        for ($i = 0; $i -lt $items.Count; $i++) {
-            $idx = $i
-            $item = $items[$idx]
+        if ($totalItems -eq 0) {
+            $emptyCard = New-Object System.Windows.Forms.Panel
+            $emptyCard.Location = New-Object System.Drawing.Point(14, 14)
+            $emptyCard.Size = New-Object System.Drawing.Size(534, 92)
+            $emptyCard.BackColor = $bgCard
+            $listPanel.Controls.Add($emptyCard)
 
-            $card = New-Object System.Windows.Forms.Panel
-            $card.Location = New-Object System.Drawing.Point(12, $yPos)
-            $card.Size = New-Object System.Drawing.Size(506, 56)
-            $card.BackColor = $bgCard
-            $listPanel.Controls.Add($card)
+            $lblEmpty = New-Object System.Windows.Forms.Label
+            $lblEmpty.Text = 'Nenhum aplicativo foi executado para instalar nesta sessao.' + [Environment]::NewLine + 'Use o botao abaixo se quiser conferir manualmente os programas.'
+            $lblEmpty.ForeColor = $fgLight
+            $lblEmpty.Location = New-Object System.Drawing.Point(14, 14)
+            $lblEmpty.Size = New-Object System.Drawing.Size(506, 38)
+            $emptyCard.Controls.Add($lblEmpty)
 
-            $chk = New-Object System.Windows.Forms.CheckBox
-            $chk.Text = ($item.Id.ToString() + '. ' + $item.Title)
-            $chk.Location = New-Object System.Drawing.Point(10, 6)
-            $chk.Size = New-Object System.Drawing.Size(400, 22)
-            $chk.ForeColor = $fgLight
-            $chk.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-            $chk.Tag = $idx
-            $chk.Add_CheckedChanged({
-                param($sender, $e)
-                $ti = [int]$sender.Tag
-                $items[$ti].Checked = $sender.Checked
-                & $refreshProgress
-            })
-            $card.Controls.Add($chk)
+            $btnAppwiz = New-Object System.Windows.Forms.Button
+            $btnAppwiz.Text = 'Abrir Programas e Recursos (Win32)'
+            $btnAppwiz.Location = New-Object System.Drawing.Point(14, 54)
+            $btnAppwiz.Size = New-Object System.Drawing.Size(240, 28)
+            $btnAppwiz.BackColor = $accent; $btnAppwiz.ForeColor = [System.Drawing.Color]::White
+            $btnAppwiz.FlatStyle = 'Flat'; $btnAppwiz.FlatAppearance.BorderSize = 0
+            $btnAppwiz.Cursor = [System.Windows.Forms.Cursors]::Hand
+            $btnAppwiz.Add_Click({ [void](Open-FieldChecklistItem -Target 'appwiz.cpl') })
+            $emptyCard.Controls.Add($btnAppwiz)
+        } else {
+            $yPos = 6
+            for ($i = 0; $i -lt $items.Count; $i++) {
+                $item = $items[$i]
+                $card = New-Object System.Windows.Forms.Panel
+                $card.Location = New-Object System.Drawing.Point(12, $yPos); $card.Size = New-Object System.Drawing.Size(534, 60); $card.BackColor = $bgCard
+                $listPanel.Controls.Add($card)
 
-            $lblTip = New-Object System.Windows.Forms.Label
-            $lblTip.Text = Cut-Text $item.Tip 68
-            $lblTip.Location = New-Object System.Drawing.Point(28, 30)
-            $lblTip.Size = New-Object System.Drawing.Size(385, 19)
-            $lblTip.ForeColor = $fgMuted
-            $lblTip.Font = New-Object System.Drawing.Font('Segoe UI', 7.8)
-            $card.Controls.Add($lblTip)
+                $chk = New-Object System.Windows.Forms.CheckBox
+                $chk.Text = ($item.Id.ToString() + '. ' + $item.Title)
+                $chk.Location = New-Object System.Drawing.Point(10, 7); $chk.Size = New-Object System.Drawing.Size(268, 22)
+                $chk.ForeColor = $fgLight; $chk.Font = New-Object System.Drawing.Font('Segoe UI', 9.2, [System.Drawing.FontStyle]::Bold); $chk.Tag = $i
+                $chk.Add_CheckedChanged({ param($sender, $e) $items[[int]$sender.Tag].Checked = $sender.Checked; & $refreshProgress })
+                $card.Controls.Add($chk)
 
-            $btnOpen = New-Object System.Windows.Forms.Button
-            $btnOpen.Text = 'Abrir'
-            $btnOpen.Location = New-Object System.Drawing.Point(420, 14)
-            $btnOpen.Size = New-Object System.Drawing.Size(74, 28)
-            $btnOpen.BackColor = [System.Drawing.Color]::FromArgb(51, 65, 85)
-            $btnOpen.ForeColor = $fgLight
-            $btnOpen.FlatStyle = 'Flat'
-            $btnOpen.FlatAppearance.BorderSize = 0
-            $btnOpen.Cursor = [System.Windows.Forms.Cursors]::Hand
-            $btnOpen.Tag = $idx
-            $btnOpen.Add_Click({
-                param($sender, $e)
-                $ti = [int]$sender.Tag
-                $okOpen = Open-FieldChecklistItem -Target $items[$ti].Target
-                $items[$ti].Opened = $true
-                $script:CurrentStepIdx = $ti
-                if ($okOpen) {
-                    $sender.Text = 'Aberto'
-                    $sender.BackColor = [System.Drawing.Color]::FromArgb(2, 132, 199)
-                    $lblSaveMsg.Text = 'Aberto: ' + $items[$ti].Title + '. Verifique e marque a caixa.'
-                    $lblSaveMsg.ForeColor = $accent
-                } else {
-                    $lblSaveMsg.Text = 'Nao foi possivel abrir "' + $items[$ti].Target + '" automaticamente.'
-                    $lblSaveMsg.ForeColor = $amberWarn
-                }
-                & $refreshProgress
-            })
-            $card.Controls.Add($btnOpen)
+                $stCol = if ($item.Status -in @('OK', 'REBOOT')) { $greenOk } elseif ($item.Status -in @('AVISO', 'CANCELADO')) { $amberWarn } else { $redAlert }
+                $lblSt = New-Object System.Windows.Forms.Label
+                $lblSt.Text = ('[' + $item.Status + ']')
+                $lblSt.ForeColor = $stCol
+                $lblSt.Font = New-Object System.Drawing.Font('Segoe UI', 8, [System.Drawing.FontStyle]::Bold)
+                $lblSt.Location = New-Object System.Drawing.Point(278, 9); $lblSt.Size = New-Object System.Drawing.Size(92, 18)
+                $lblSt.TextAlign = 'MiddleRight'
+                $card.Controls.Add($lblSt)
 
-            $rowState.Add([PSCustomObject]@{ Panel = $card; Check = $chk; Btn = $btnOpen }) | Out-Null
-            $yPos += 62
+                $detailText = Cut-Text ($item.Detail + '  |  ' + $item.LocalHint) 58
+                $lblTip = New-Object System.Windows.Forms.Label
+                $lblTip.Text = $detailText; $lblTip.Location = New-Object System.Drawing.Point(28, 32); $lblTip.Size = New-Object System.Drawing.Size(344, 19)
+                $lblTip.ForeColor = $fgMuted; $lblTip.Font = New-Object System.Drawing.Font('Segoe UI', 7.8)
+                $card.Controls.Add($lblTip)
+
+                $btnLocal = New-Object System.Windows.Forms.Button
+                $btnLocal.Text = 'Local'; $btnLocal.Location = New-Object System.Drawing.Point(378, 16); $btnLocal.Size = New-Object System.Drawing.Size(66, 28)
+                $btnLocal.BackColor = if ($item.HasLocal) { $btnSlate } else { [System.Drawing.Color]::FromArgb(38, 48, 63) }
+                $btnLocal.ForeColor = if ($item.HasLocal) { $fgLight } else { $fgMuted }
+                $btnLocal.Enabled = $item.HasLocal
+                $btnLocal.FlatStyle = 'Flat'; $btnLocal.FlatAppearance.BorderSize = 0
+                $btnLocal.Cursor = [System.Windows.Forms.Cursors]::Hand; $btnLocal.Tag = $i
+                $btnLocal.Add_Click({
+                    param($sender, $e)
+                    $ti = [int]$sender.Tag
+                    $okOpen = Open-FieldChecklistItem -Target $items[$ti].LocalPath
+                    $items[$ti].Opened = $true; $script:CurrentStepIdx = $ti
+                    if ($okOpen) {
+                        $sender.Text = 'Aberto'; $sender.BackColor = [System.Drawing.Color]::FromArgb(2, 132, 199)
+                        $lblSaveMsg.Text = 'Pasta/arquivo aberto: ' + $items[$ti].Title; $lblSaveMsg.ForeColor = $accent
+                    } else {
+                        $lblSaveMsg.Text = 'Local nao encontrado. Tente clicar em "' + $items[$ti].AppsLabel + '".'; $lblSaveMsg.ForeColor = $amberWarn
+                    }
+                    & $refreshProgress
+                })
+                $card.Controls.Add($btnLocal)
+
+                $btnApps = New-Object System.Windows.Forms.Button
+                $btnApps.Text = $item.AppsLabel; $btnApps.Location = New-Object System.Drawing.Point(450, 16); $btnApps.Size = New-Object System.Drawing.Size(74, 28)
+                $btnApps.BackColor = $btnSlate; $btnApps.ForeColor = $fgLight
+                $btnApps.FlatStyle = 'Flat'; $btnApps.FlatAppearance.BorderSize = 0
+                $btnApps.Cursor = [System.Windows.Forms.Cursors]::Hand; $btnApps.Tag = $i
+                $btnApps.Add_Click({
+                    param($sender, $e)
+                    $ti = [int]$sender.Tag
+                    $okOpen = Open-FieldChecklistItem -Target $items[$ti].AppsTarget
+                    $items[$ti].Opened = $true; $script:CurrentStepIdx = $ti
+                    if ($okOpen) {
+                        $sender.BackColor = [System.Drawing.Color]::FromArgb(2, 132, 199)
+                        $lblSaveMsg.Text = 'Aberto ' + $items[$ti].AppsLabel + ' para conferir ' + $items[$ti].Title; $lblSaveMsg.ForeColor = $accent
+                    } else {
+                        $lblSaveMsg.Text = 'Nao foi possivel abrir ' + $items[$ti].AppsTarget; $lblSaveMsg.ForeColor = $amberWarn
+                    }
+                    & $refreshProgress
+                })
+                $card.Controls.Add($btnApps)
+
+                $rowState.Add([PSCustomObject]@{ Panel = $card; Check = $chk; BtnLocal = $btnLocal; BtnApps = $btnApps }) | Out-Null
+                $yPos += 66
+            }
         }
 
         $btnNext.Add_Click({
             $nextIdx = -1
-            for ($k = 0; $k -lt $items.Count; $k++) {
-                if (-not $items[$k].Opened) { $nextIdx = $k; break }
-            }
-            if ($nextIdx -lt 0) {
-                $lblSaveMsg.Text = 'Todos os itens ja foram abertos. Marque os OK e conclua.'
-                $lblSaveMsg.ForeColor = $greenOk
-                return
-            }
+            for ($k = 0; $k -lt $items.Count; $k++) { if (-not $items[$k].Opened) { $nextIdx = $k; break } }
+            if ($nextIdx -lt 0) { $lblSaveMsg.Text = 'Todos os apps ja foram abertos. Marque OK e conclua.'; $lblSaveMsg.ForeColor = $greenOk; return }
             $it = $items[$nextIdx]
             $okOpen = Open-FieldChecklistItem -Target $it.Target
-            $it.Opened = $true
-            $script:CurrentStepIdx = $nextIdx
-            $st = $rowState[$nextIdx]
-            $listPanel.ScrollControlIntoView($st.Panel)
+            $it.Opened = $true; $script:CurrentStepIdx = $nextIdx
+            $st = $rowState[$nextIdx]; $listPanel.ScrollControlIntoView($st.Panel)
             if ($okOpen) {
-                $st.Btn.Text = 'Aberto'
-                $st.Btn.BackColor = [System.Drawing.Color]::FromArgb(2, 132, 199)
-                $lblSaveMsg.Text = ('[' + ($nextIdx + 1) + '/' + $items.Count + '] Aberto: ' + $it.Title)
-                $lblSaveMsg.ForeColor = $accent
+                if ($it.HasLocal) {
+                    $st.BtnLocal.Text = 'Aberto'; $st.BtnLocal.BackColor = [System.Drawing.Color]::FromArgb(2, 132, 199)
+                } else {
+                    $st.BtnApps.BackColor = [System.Drawing.Color]::FromArgb(2, 132, 199)
+                }
+                $lblSaveMsg.Text = ('[' + ($nextIdx + 1) + '/' + $items.Count + '] Aberto: ' + $it.Title); $lblSaveMsg.ForeColor = $accent
             } else {
-                $lblSaveMsg.Text = 'Nao foi possivel abrir "' + $it.Target + '" automaticamente.'
-                $lblSaveMsg.ForeColor = $amberWarn
+                $lblSaveMsg.Text = 'Nao foi possivel abrir "' + $it.Title + '" automaticamente.'; $lblSaveMsg.ForeColor = $amberWarn
             }
             & $refreshProgress
         })
 
         $btnSave.Add_Click({
             Save-ChecklistSnapshot -Items $items -UserObj $UserObj -CheckObj $CheckObj
-            $msg = Save-ReportTxt
-            $lblSaveMsg.Text = Cut-Text $msg 76
-            $lblSaveMsg.ForeColor = $greenOk
+            $lblSaveMsg.Text = Cut-Text (Save-ReportTxt) 76; $lblSaveMsg.ForeColor = $greenOk
         })
 
-        $btnClose.Add_Click({
+        $confirmFinish = {
+            if ($items.Count -eq 0) { return $true }
             $unchecked = @($items | Where-Object { -not $_.Checked }).Count
             if ($unchecked -gt 0) {
                 $res = [System.Windows.Forms.MessageBox]::Show(
-                    ('Ainda existem ' + $unchecked + ' item(ns) sem marcar no checklist.' + [Environment]::NewLine + 'Deseja concluir mesmo assim?'),
-                    'Checklist Humano - Confirmacao',
+                    ('Ainda existem ' + $unchecked + ' app(s) sem marcar como verificado.' + [Environment]::NewLine + 'Tem certeza que deseja concluir o checklist mesmo assim?'),
+                    'Checklist - Confirmacao',
                     [System.Windows.Forms.MessageBoxButtons]::YesNo,
-                    [System.Windows.Forms.MessageBoxIcon]::Warning
+                    [System.Windows.Forms.MessageBoxIcon]::Warning,
+                    [System.Windows.Forms.MessageBoxDefaultButton]::Button2
                 )
-                if ($res -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+                return ($res -eq [System.Windows.Forms.DialogResult]::Yes)
             }
-            $form.Close()
+            return $true
+        }
+
+        $btnClose.Add_Click({
+            if (& $confirmFinish) {
+                $script:AllowChecklistClose = $true
+                $form.Close()
+            }
+        })
+
+        $form.Add_FormClosing({
+            param($sender, $e)
+            if (-not $script:AllowChecklistClose) {
+                if (-not (& $confirmFinish)) {
+                    $e.Cancel = $true
+                } else {
+                    $script:AllowChecklistClose = $true
+                }
+            }
         })
 
         & $refreshProgress
         [void]$form.ShowDialog()
         $form.Dispose()
-    } catch {
-        return (Show-FieldChecklistConsole -UserObj $UserObj -CheckObj $CheckObj)
-    }
+    } catch { return (Show-FieldChecklistConsole -UserObj $UserObj -CheckObj $CheckObj) }
 
     Save-ChecklistSnapshot -Items $items -UserObj $UserObj -CheckObj $CheckObj
     return $items
 }
 
 # ==============================================================================
-# 14. FLUXO PRINCIPAL (DIVERGENCIA -> DASHBOARD -> CHECKLIST HUMANO FIELD)
+# 4. INSTALADOR AUTOMATIZADO (BEYONDTRUST, OFFICE/VISIO/PROJECT, PRINTER, CHROME)
+# ==============================================================================
+function Clear-BackgroundInstallers {
+    Write-InfoLog '  [LIMPEZA] Encerrando processos de instalacao em segundo plano (msiexec / ose)...' DarkYellow
+    & taskkill.exe /f /im msiexec.exe /t >$null 2>&1
+    & taskkill.exe /f /im ose.exe /t >$null 2>&1
+    try { Restart-Service -Name msiserver -Force -ErrorAction SilentlyContinue } catch {}
+    Start-Sleep -Seconds 2
+}
+
+function Connect-ShareWithSavedCreds {
+    param([string]$ShareRoot, [string]$CheckPath)
+    if (-not [string]::IsNullOrWhiteSpace($CheckPath) -and (Test-Path -LiteralPath $CheckPath)) { return $true }
+    if ([string]::IsNullOrWhiteSpace($script:NetUser) -or $null -eq $script:NetSecurePass) { return $false }
+    $targetShare = if ($ShareRoot -match '^\\\\[^\\]+$') { $ShareRoot + '\IPC$' } else { $ShareRoot }
+    $plain = $null
+    try {
+        $plain = ConvertFrom-SecureToPlain $script:NetSecurePass
+        & net.exe use $targetShare /delete /y >$null 2>&1
+        $out = & net.exe use $targetShare ('/user:' + $script:NetUser) $plain /persistent:no 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            if (-not ($script:MountedShares -contains $targetShare)) { $script:MountedShares.Add($targetShare) | Out-Null }
+            Start-Sleep -Milliseconds 500
+            if ([string]::IsNullOrWhiteSpace($CheckPath)) { return $true }
+            return (Test-Path -LiteralPath $CheckPath)
+        } else {
+            Write-InfoLog ('  [ERRO] Falha ao autenticar em ' + $targetShare + ': ' + ($out -join ' ')) Red
+            return $false
+        }
+    } finally { $plain = $null }
+}
+
+function Request-NetworkLoginOnce {
+    param([string]$TargetRoot = $NetworkRoot, [string]$CheckPath = $NetworkCheckPath)
+    if (-not [string]::IsNullOrWhiteSpace($CheckPath) -and (Test-Path -LiteralPath $CheckPath)) {
+        Write-InfoLog ('  [OK] Acesso liberado automaticamente em ' + $TargetRoot) Green
+        return $true
+    }
+    if (-not [string]::IsNullOrWhiteSpace($script:NetUser) -and $null -ne $script:NetSecurePass) {
+        if (Connect-ShareWithSavedCreds -ShareRoot $TargetRoot -CheckPath $CheckPath) { return $true }
+    }
+    Write-Host ''
+    Write-Host ('  A rede ' + $TargetRoot + ' solicitou autenticacao.') -ForegroundColor Yellow
+    Write-Host '  Informe seu usuario e senha UMA UNICA VEZ (nao sera gravado em disco).' -ForegroundColor Gray
+    Write-Host ''
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        $u = (Read-Host '  Usuario de rede (ex: DOMINIO\usuario ou email)').Trim()
+        if ([string]::IsNullOrWhiteSpace($u)) { return $false }
+        $p = Read-Host '  Senha de rede' -AsSecureString
+        $script:NetUser = $u; $script:NetSecurePass = $p
+        Write-Host ('  Conectando em ' + $TargetRoot + '...') -ForegroundColor DarkGray
+        if (Connect-ShareWithSavedCreds -ShareRoot $TargetRoot -CheckPath $CheckPath) {
+            Write-InfoLog ('  [OK] Autenticado em ' + $TargetRoot + ' com sucesso!') Green
+            return $true
+        }
+        Write-Host ('  [AVISO] Tentativa ' + $attempt + '/3 falhou. Verifique usuario/senha ou VPN/rede.') -ForegroundColor Yellow
+        $script:NetUser = $null; $script:NetSecurePass = $null
+    }
+    return $false
+}
+
+function Invoke-InstallerWithRetry {
+    param([string]$Label, [string]$FilePath, [string]$ArgumentList, [string]$WorkingDirectory = '', [bool]$ShowTimer = $false)
+    for ($try = 1; $try -le $MaxRetries; $try++) {
+        Write-InfoLog ('  [' + $Label + '] Tentativa ' + $try + '/' + $MaxRetries + '...') Cyan
+        try {
+            $spArgs = @{ FilePath = $FilePath; PassThru = $true }
+            if (-not [string]::IsNullOrWhiteSpace($ArgumentList)) { $spArgs['ArgumentList'] = $ArgumentList }
+            if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory) -and (Test-Path -LiteralPath $WorkingDirectory)) { $spArgs['WorkingDirectory'] = $WorkingDirectory }
+            $proc = Start-Process @spArgs
+            if ($ShowTimer) {
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                while (-not $proc.HasExited) {
+                    Write-Host ("`r  [" + $Label + '] Instalando silenciosamente... [' + $sw.Elapsed.ToString('mm\:ss') + ']   ') -NoNewline -ForegroundColor DarkCyan
+                    Start-Sleep -Seconds 1
+                    try { $proc.Refresh() } catch {}
+                }
+                $sw.Stop(); Write-Host ''
+                $script:InstallLogLines.Add('[' + (Get-Date).ToString('HH:mm:ss') + ']   [' + $Label + '] Duracao: ' + $sw.Elapsed.ToString('mm\:ss')) | Out-Null
+            } else { $proc.WaitForExit() }
+            try { $proc.WaitForExit() } catch {}
+            $code = if ($null -ne $proc.ExitCode) { [int]$proc.ExitCode } else { -1 }
+        } catch {
+            $code = -1
+            Write-InfoLog ('  [ERRO] Excecao ao executar ' + $Label + ': ' + $_.Exception.Message) Red
+        }
+
+        if ($code -eq 0) { Write-InfoLog ('  [OK] ' + $Label + ' concluido (codigo 0).') Green; return 'OK' }
+        if ($code -eq 3010 -or $code -eq 1641) {
+            $script:NeedsReboot = $true
+            Write-InfoLog ('  [OK] ' + $Label + ' concluido (codigo ' + $code + ' - reinicio pendente).') Green
+            return 'REBOOT'
+        }
+        if ($code -eq 1602) {
+            Write-InfoLog ('  [AVISO] Instalacao de ' + $Label + ' cancelada (codigo 1602).') Yellow
+            if (-not (Read-YesNo ('Deseja tentar instalar ' + $Label + ' novamente?') $false)) { return 'CANCELADO' }
+            continue
+        }
+        Write-InfoLog ('  [AVISO] ' + $Label + ' retornou erro (codigo ' + $code + ').') Yellow
+        if ($code -eq 1618) { Write-InfoLog '  [INFO] Outra instalacao/atualizacao em segundo plano (erro 1618).' Yellow }
+        if ($try -lt $MaxRetries) {
+            Clear-BackgroundInstallers
+            Write-InfoLog ('  Aguardando ' + $RetryWaitSeconds + 's para tentar novamente...') DarkGray
+            Start-Sleep -Seconds $RetryWaitSeconds
+        } else { return ('FALHA (' + $code + ')') }
+    }
+    return 'FALHA'
+}
+
+function New-OfficeSilentConfig {
+    param([string]$SetupExePath, [string]$DefaultProductId, [string]$HintPattern)
+    $setupDir = Split-Path -Parent $SetupExePath
+    $wwDirs = @(Get-ChildItem -LiteralPath $setupDir -Directory -Filter '*.ww' -ErrorAction SilentlyContinue)
+    $wwDir = $null
+    if ($wwDirs.Count -gt 0) {
+        if (-not [string]::IsNullOrWhiteSpace($HintPattern)) { $wwDir = $wwDirs | Where-Object { $_.Name -match $HintPattern } | Select-Object -First 1 }
+        if ($null -eq $wwDir) { $wwDir = $wwDirs | Select-Object -First 1 }
+    }
+    $productId = $DefaultProductId; $xmlDoc = $null
+    if ($null -ne $wwDir) {
+        $derived = $wwDir.Name -replace '(?i)\.ww$', ''
+        if (-not [string]::IsNullOrWhiteSpace($derived)) { $productId = $derived }
+        $origCfg = Join-Path $wwDir.FullName 'config.xml'
+        if (Test-Path -LiteralPath $origCfg) {
+            try {
+                $parsed = New-Object System.Xml.XmlDocument; $parsed.Load($origCfg)
+                if ($null -ne $parsed.Configuration) {
+                    $xmlDoc = $parsed
+                    if (-not [string]::IsNullOrWhiteSpace($parsed.Configuration.Product)) { $productId = $parsed.Configuration.Product }
+                }
+            } catch {}
+        }
+    }
+    if ($null -eq $xmlDoc) {
+        [xml]$xmlDoc = '<Configuration Product="' + [Security.SecurityElement]::Escape($productId) + '"></Configuration>'
+    }
+    $cfgNode = $xmlDoc.Configuration
+    foreach ($old in @($cfgNode.SelectNodes('Display'))) { [void]$cfgNode.RemoveChild($old) }
+    foreach ($old in @($cfgNode.SelectNodes('Setting[@Id="SETUP_REBOOT" or @Id="REBOOT"]'))) { [void]$cfgNode.RemoveChild($old) }
+    foreach ($old in @($cfgNode.SelectNodes('Logging'))) { [void]$cfgNode.RemoveChild($old) }
+
+    $display = $xmlDoc.CreateElement('Display')
+    $display.SetAttribute('Level', 'none'); $display.SetAttribute('CompletionNotice', 'no')
+    $display.SetAttribute('SuppressModal', 'yes'); $display.SetAttribute('AcceptEula', 'yes')
+    [void]$cfgNode.AppendChild($display)
+
+    $logging = $xmlDoc.CreateElement('Logging')
+    $logging.SetAttribute('Type', 'standard'); $logging.SetAttribute('Path', '%temp%')
+    $logging.SetAttribute('Template', ('OfficeSetup_' + ($productId -replace '[^a-zA-Z0-9_-]', '_') + '(*).txt'))
+    [void]$cfgNode.AppendChild($logging)
+
+    $sr = $xmlDoc.CreateElement('Setting'); $sr.SetAttribute('Id', 'SETUP_REBOOT'); $sr.SetAttribute('Value', 'Never'); [void]$cfgNode.AppendChild($sr)
+    $rb = $xmlDoc.CreateElement('Setting'); $rb.SetAttribute('Id', 'REBOOT'); $rb.SetAttribute('Value', 'ReallySuppress'); [void]$cfgNode.AppendChild($rb)
+
+    $outDir = Join-Path $env:WINDIR 'Temp'
+    if (-not (Test-Path -LiteralPath $outDir)) { $outDir = $env:TEMP }
+    $outXml = Join-Path $outDir ('office_silent_' + ($productId -replace '[^a-zA-Z0-9_-]', '_') + '_' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.xml')
+
+    $settings = New-Object System.Xml.XmlWriterSettings
+    $settings.Encoding = New-Object System.Text.UTF8Encoding($false); $settings.Indent = $true
+    $writer = [System.Xml.XmlWriter]::Create($outXml, $settings)
+    try { $xmlDoc.Save($writer) } finally { $writer.Close() }
+    return [PSCustomObject]@{ XmlPath = $outXml; ProductId = $productId }
+}
+
+function Invoke-OfficeProductSilent {
+    param([string]$Label, [string]$SetupExePath, [string]$DefaultProductId, [string]$HintPattern)
+    if (-not (Test-Path -LiteralPath $SetupExePath)) {
+        Write-InfoLog ('  [ERRO] setup.exe nao encontrado: ' + $SetupExePath) Red
+        return 'FALHOU (setup.exe ausente)'
+    }
+    $setupDir = Split-Path -Parent $SetupExePath
+    $cfg = New-OfficeSilentConfig -SetupExePath $SetupExePath -DefaultProductId $DefaultProductId -HintPattern $HintPattern
+    Write-InfoLog ('  [OK] Config silenciosa gerada para Product="' + $cfg.ProductId + '" (AcceptEula=yes, Level=none)') Green
+    Write-InfoLog '  Instalacao em andamento (nao feche a janela - 2 a 8 min)...' Gray
+    try {
+        $res = Invoke-InstallerWithRetry -Label $Label -FilePath $SetupExePath -ArgumentList ('/config "' + $cfg.XmlPath + '"') -WorkingDirectory $setupDir -ShowTimer $true
+        if ($res -like 'FALHA*') {
+            Write-InfoLog ('  [DICA] Confira o log em: ' + $env:TEMP + '\OfficeSetup_' + ($cfg.ProductId -replace '[^a-zA-Z0-9_-]', '_') + '(*).txt') DarkYellow
+        }
+        return $res
+    } finally {
+        if (Test-Path -LiteralPath $cfg.XmlPath) { Remove-Item -LiteralPath $cfg.XmlPath -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Get-BeyondTrustParamsFromFile {
+    param([string]$Folder)
+    $result = @{ TenantId = ''; InstallationId = ''; InstallationKey = ''; ServiceUri = ''; GroupId = ''; Ic3Mode = '1'; FoundFile = '' }
+    $txtFiles = @(Get-ChildItem -LiteralPath $Folder -Filter '*.txt' -File -ErrorAction SilentlyContinue | Sort-Object -Property Name)
+    $ordered = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($f in $txtFiles) { if ($f.Name -match '(?i)procedimento') { $ordered.Add($f) | Out-Null } }
+    foreach ($f in $txtFiles) { if ($f.Name -notmatch '(?i)procedimento') { $ordered.Add($f) | Out-Null } }
+    foreach ($file in $ordered) {
+        $content = [IO.File]::ReadAllText($file.FullName, [Text.UTF8Encoding]::new($false))
+        if ($content -match 'TENANTID\s*=\s*"([^"]+)"')        { $result.TenantId        = $Matches[1].Trim(); $result.FoundFile = $file.Name }
+        if ($content -match 'INSTALLATIONID\s*=\s*"([^"]+)"')  { $result.InstallationId  = $Matches[1].Trim() }
+        if ($content -match 'INSTALLATIONKEY\s*=\s*"([^"]+)"') { $result.InstallationKey = $Matches[1].Trim() }
+        if ($content -match 'SERVICEURI\s*=\s*"([^"]+)"')      { $result.ServiceUri      = $Matches[1].Trim() }
+        if ($content -match 'GROUPID\s*=\s*"([^"]+)"')         { $result.GroupId         = $Matches[1].Trim() }
+        if ($content -match 'IC3MODE\s*=\s*"?(\d+)"?')         { $result.Ic3Mode         = $Matches[1].Trim() }
+        if (-not [string]::IsNullOrWhiteSpace($result.TenantId) -and -not [string]::IsNullOrWhiteSpace($result.InstallationKey)) { return $result }
+    }
+    return $result
+}
+
+function Get-ServerSharesFromNetView {
+    param([string]$ServerUnc)
+    $shares = @()
+    $out = & net.exe view $ServerUnc 2>&1
+    if ($LASTEXITCODE -ne 0) { return [PSCustomObject]@{ Ok = $false; Shares = @(); Error = ($out -join ' ') } }
+    $afterSep = $false
+    foreach ($line in $out) {
+        $trimmed = ([string]$line).Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
+        if ($trimmed -match '^-{5,}$') { $afterSep = $true; continue }
+        if (-not $afterSep) { continue }
+        if ($trimmed -match '^(Comando conclu|The command completed)') { break }
+        $parts = $trimmed -split '\s{2,}'
+        if ($parts.Count -ge 2) { $shares += [PSCustomObject]@{ Name = $parts[0].Trim(); Type = $parts[1].Trim() } }
+    }
+    return [PSCustomObject]@{ Ok = $true; Shares = $shares; Error = '' }
+}
+
+function Install-CloudPrinterAuto {
+    try {
+        $spSvc = Get-Service -Name Spooler -ErrorAction SilentlyContinue
+        if ($null -ne $spSvc -and $spSvc.Status -ne 'Running') { Start-Service -Name Spooler -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }
+    } catch {}
+
+    $nv = Get-ServerSharesFromNetView -ServerUnc $PrinterServer
+    if (-not $nv.Ok) {
+        $authOk = $false
+        if (-not [string]::IsNullOrWhiteSpace($script:NetUser) -and $null -ne $script:NetSecurePass) {
+            $authOk = Connect-ShareWithSavedCreds -ShareRoot ($PrinterServer + '\IPC$') -CheckPath ''
+        } elseif ($nv.Error -match '(?i)(acesso negado|access is denied|logon|credenc|senha|password|erro de sistema 5|error 5|1326)') {
+            $authOk = Request-NetworkLoginOnce -TargetRoot ($PrinterServer + '\IPC$') -CheckPath ''
+        }
+        if ($authOk) { $nv = Get-ServerSharesFromNetView -ServerUnc $PrinterServer }
+    }
+
+    $printerShares = if ($nv.Ok) { @($nv.Shares | Where-Object { $_.Type -match '(?i)^(print|impres)' }) } else { @() }
+    $diskShares    = if ($nv.Ok) { @($nv.Shares | Where-Object { $_.Type -match '(?i)^(disk|disco)' }) } else { @() }
+
+    $cloudDisk = $diskShares | Where-Object { $_.Name -match '(?i)cloudprinter|cloud\s*printer' } | Select-Object -First 1
+    if ($null -ne $cloudDisk) {
+        $diskPath = $PrinterServer.TrimEnd('\') + '\' + $cloudDisk.Name
+        $inst = Get-ChildItem -LiteralPath $diskPath -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match '(?i)cloudprinter' -and $_.Extension -match '(?i)\.(exe|bat|cmd|msi)$' } | Select-Object -First 1
+        if ($null -ne $inst) {
+            $iArgs = if ($inst.Extension -match '(?i)\.msi$') { '/i "' + $inst.FullName + '" /qn /norestart' } else { '' }
+            $iExe  = if ($inst.Extension -match '(?i)\.msi$') { 'msiexec.exe' } else { $inst.FullName }
+            $res = Invoke-InstallerWithRetry -Label 'CloudPrinter' -FilePath $iExe -ArgumentList $iArgs -WorkingDirectory $diskPath
+            Add-InstallResult 'CloudPrinter' $res ('Executado: ' + $inst.Name)
+            return
+        }
+    }
+
+    $targetShare = $PrinterShareName.Trim()
+    if ([string]::IsNullOrWhiteSpace($targetShare)) {
+        $mp = $printerShares | Where-Object { $_.Name -match '(?i)cloudprinter|cloud\s*printer|cloud' } | Select-Object -First 1
+        if ($null -ne $mp) { $targetShare = $mp.Name }
+        elseif ($printerShares.Count -eq 1) { $targetShare = $printerShares[0].Name }
+        else { $targetShare = 'CloudPrinter' }
+    }
+
+    $printerUnc = $PrinterServer.TrimEnd('\') + '\' + $targetShare
+    Write-InfoLog ('  Conectando impressora automaticamente: ' + $printerUnc) Cyan
+    $gaProc = Start-Process -FilePath 'rundll32.exe' -ArgumentList ('printui.dll,PrintUIEntry /ga /n "' + $printerUnc + '" /q') -Wait -PassThru
+    $gaCode = if ($null -ne $gaProc.ExitCode) { [int]$gaProc.ExitCode } else { -1 }
+    try { Restart-Service -Name Spooler -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 } catch {}
+
+    $installedNow = $null
+    try { $installedNow = Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ('*' + $targetShare + '*') -or $_.ShareName -like ('*' + $targetShare + '*') } | Select-Object -First 1 } catch {}
+
+    $addErr = ''
+    if ($null -eq $installedNow) {
+        try { Add-Printer -ConnectionName $printerUnc -ErrorAction Stop; Start-Sleep -Seconds 1 }
+        catch {
+            $addErr = $_.Exception.Message
+            & rundll32.exe printui.dll,PrintUIEntry /in /n "$printerUnc" /q | Out-Null
+            Start-Sleep -Seconds 2
+        }
+        try { $installedNow = Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ('*' + $targetShare + '*') -or $_.ShareName -like ('*' + $targetShare + '*') } | Select-Object -First 1 } catch {}
+    }
+
+    if ($null -ne $installedNow) {
+        Write-InfoLog ('  [OK] Impressora instalada: ' + $installedNow.Name) Green
+        Add-InstallResult 'CloudPrinter' 'OK' ('Instalada: ' + $installedNow.Name + ' (todos usuarios)')
+    } elseif ($gaCode -eq 0 -and $nv.Ok -and ($printerShares.Name -contains $targetShare)) {
+        Write-InfoLog ('  [OK] Conexao global registrada para ' + $printerUnc) Green
+        Add-InstallResult 'CloudPrinter' 'OK' ('Registrada via /ga: ' + $targetShare)
+    } else {
+        Write-InfoLog ('  [AVISO] Falhou auto-install de ' + $printerUnc + ($(if ($addErr) { ' (' + $addErr + ')' } else { '' }))) Yellow
+        Start-Process -FilePath 'explorer.exe' -ArgumentList $PrinterServer
+        Add-InstallResult 'CloudPrinter' 'AVISO' ('Pasta ' + $PrinterServer + ' aberta')
+    }
+}
+
+function Test-ChromeIsDefault {
+    try {
+        $http  = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice' -ErrorAction SilentlyContinue).ProgId
+        $https = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice' -ErrorAction SilentlyContinue).ProgId
+        return ($http -eq 'ChromeHTML' -and $https -eq 'ChromeHTML')
+    } catch { return $false }
+}
+
+function Set-DefaultAppAssociationsForNewUsers {
+    $expXml = Join-Path $env:TEMP ('assoc_exp_' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.xml')
+    $impXml = Join-Path $env:TEMP ('assoc_imp_' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.xml')
+    try {
+        & dism.exe /Online /Export-DefaultAppAssociations:"$expXml" >$null 2>&1
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $expXml)) { return $false }
+        [xml]$doc = [IO.File]::ReadAllText($expXml, [Text.UTF8Encoding]::new($false))
+        $root = $doc.DefaultAssociations; if ($null -eq $root) { return $false }
+        foreach ($id in @('.htm', '.html', 'http', 'https')) {
+            $node = $root.SelectSingleNode('Association[@Identifier="' + $id + '"]')
+            if ($null -eq $node) {
+                $node = $doc.CreateElement('Association'); $node.SetAttribute('Identifier', $id); [void]$root.AppendChild($node)
+            }
+            $node.SetAttribute('ProgId', 'ChromeHTML'); $node.SetAttribute('ApplicationName', 'Google Chrome')
+        }
+        $settings = New-Object System.Xml.XmlWriterSettings
+        $settings.Encoding = New-Object System.Text.UTF8Encoding($false); $settings.Indent = $true
+        $w = [System.Xml.XmlWriter]::Create($impXml, $settings)
+        try { $doc.Save($w) } finally { $w.Close() }
+        & dism.exe /Online /Import-DefaultAppAssociations:"$impXml" >$null 2>&1
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
+    finally {
+        if (Test-Path -LiteralPath $expXml) { Remove-Item -LiteralPath $expXml -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $impXml) { Remove-Item -LiteralPath $impXml -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Invoke-ClickChromeSetDefaultButton {
+    try {
+        Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+        Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+        $regKey = 'registeredAppMachine=Google%20Chrome'
+        if ($null -eq (Get-ItemProperty -Path 'HKLM:\SOFTWARE\RegisteredApplications' -Name 'Google Chrome' -ErrorAction SilentlyContinue)) {
+            if ($null -ne (Get-ItemProperty -Path 'HKCU:\SOFTWARE\RegisteredApplications' -Name 'Google Chrome' -ErrorAction SilentlyContinue)) { $regKey = 'registeredAppUser=Google%20Chrome' }
+        }
+        Start-Process -FilePath ('ms-settings:defaultapps?' + $regKey)
+        $root = [System.Windows.Automation.AutomationElement]::RootElement
+        $winCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'ApplicationFrameWindow')
+        $btnCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+        $settingsWin = $null; $clicked = $false; $deadline = (Get-Date).AddSeconds(12)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+            foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {
+                if ($w.Current.Name -match '^(Configura|Settings)') {
+                    $settingsWin = $w
+                    $candidates = @()
+                    foreach ($b in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)) {
+                        if ($b.Current.IsEnabled -and ([string]$b.Current.Name) -match '(?i)^(definir padr[a\u00e3]o|definir como padr[a\u00e3]o|set default|make default)$') {
+                            $candidates += [PSCustomObject]@{ Element = $b; Top = $b.Current.BoundingRectangle.Top }
+                        }
+                    }
+                    if ($candidates.Count -gt 0) {
+                        $topBtn = ($candidates | Sort-Object Top | Select-Object -First 1).Element
+                        $topBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                        $clicked = $true; break
+                    }
+                }
+            }
+            if ($clicked) { break }
+        }
+        if ($clicked) {
+            Start-Sleep -Milliseconds 1500
+            $okNow = Test-ChromeIsDefault
+            if ($okNow -and $null -ne $settingsWin) {
+                try { $settingsWin.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close() } catch {}
+            }
+            return $okNow
+        }
+        return $false
+    } catch { return $false }
+}
+
+function Find-ChromeExe {
+    foreach ($c in @(
+        (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')
+    )) {
+        if (-not [string]::IsNullOrWhiteSpace($c) -and (Test-Path -LiteralPath $c)) { return $c }
+    }
+    return $null
+}
+
+function Invoke-SetupWizard {
+    param([object]$UserObj)
+    $script:InstallResults.Clear()
+    $script:InstallLogLines.Clear()
+
+    $hasSheetApps = ($null -ne $UserObj -and $UserObj.Source -eq 'Planilha' -and $UserObj.ColsCount -ge 21)
+    $doBeyond  = if ($hasSheetApps) { Test-ColumnYes $UserObj.BeyondTrust } else { $true }
+    $doOffice  = if ($hasSheetApps) { Test-ColumnYes $UserObj.PacoteOffice } else { $true }
+    $doVisio   = $false
+    $doProject = $false
+    $doPrinter = $doOffice
+    $doChrome  = $true
+
+    Show-InstallBanner
+    if ($hasSheetApps) {
+        $btInfo  = if ($UserObj.BeyondTrust)  { '"' + $UserObj.BeyondTrust + '"' }  else { 'vazio' }
+        $offInfo = if ($UserObj.PacoteOffice) { '"' + $UserObj.PacoteOffice + '"' } else { 'vazio' }
+        Write-VtOrColor (Get-BoxTop 'Plano de instalacao (lido da planilha)' 74 'Cyan' 'Cyan') Cyan
+        Write-VtOrColor (Get-BoxLine ('  [' + ($(if ($doBeyond)  { 'SIM' } else { 'NAO' })) + '] BeyondTrust            (planilha: ' + (Cut-Text $btInfo 22) + ')') 74 'Cyan') White
+        Write-VtOrColor (Get-BoxLine ('  [' + ($(if ($doOffice)  { 'SIM' } else { 'NAO' })) + '] Office 2013 Standard   (planilha: ' + (Cut-Text $offInfo 22) + ')') 74 'Cyan') White
+        Write-VtOrColor (Get-BoxLine ('  [' + ($(if ($doVisio)   { 'SIM' } else { 'NAO' })) + '] Visio Standard 2013    (extra)') 74 'Cyan') Gray
+        Write-VtOrColor (Get-BoxLine ('  [' + ($(if ($doProject) { 'SIM' } else { 'NAO' })) + '] Project Standard 2013  (extra)') 74 'Cyan') Gray
+        Write-VtOrColor (Get-BoxLine ('  [' + ($(if ($doPrinter) { 'SIM' } else { 'NAO' })) + '] CloudPrinter           (automatica)') 74 'Cyan') White
+        Write-VtOrColor (Get-BoxLine ('  [' + ($(if ($doChrome)  { 'SIM' } else { 'NAO' })) + '] Google Chrome padrao   (automatico)') 74 'Cyan') White
+        Write-VtOrColor (Get-BoxBot 74 'Cyan') Cyan
+        Write-Host ''
+        $go = (Read-Host '  ENTER para iniciar tudo, [E] para editar itens, ou [P] para pular').Trim()
+        if ($go -match '^(?i)p') { return $false }
+        if ($go -match '^(?i)e') {
+            Write-Host ''
+            $doBeyond  = Read-YesNo 'Instalar BeyondTrust?' $doBeyond
+            $doOffice  = Read-YesNo 'Instalar Pacote Office 2013 Standard (64 bits)?' $doOffice
+            $doVisio   = Read-YesNo 'Instalar Visio Standard 2013?' $doVisio
+            $doProject = Read-YesNo 'Instalar Project Standard 2013?' $doProject
+            $doPrinter = Read-YesNo ('Configurar CloudPrinter (' + $PrinterServer + ')?') $doPrinter
+            $doChrome  = Read-YesNo 'Definir Google Chrome como navegador padrao?' $doChrome
+        }
+    } else {
+        Write-Host '  --- Selecao manual dos aplicativos ---' -ForegroundColor Cyan
+        $doBeyond  = Read-YesNo 'Instalar BeyondTrust?' $true
+        $doOffice  = Read-YesNo 'Instalar Pacote Office 2013 Standard (64 bits)?' $true
+        $doVisio   = Read-YesNo 'Instalar Visio Standard 2013?' $false
+        $doProject = Read-YesNo 'Instalar Project Standard 2013?' $false
+        $doPrinter = Read-YesNo ('Configurar CloudPrinter (' + $PrinterServer + ')?') $doOffice
+        $doChrome  = Read-YesNo 'Definir Google Chrome como navegador padrao?' $true
+    }
+
+    $steps = New-Object 'System.Collections.Generic.List[string]'
+    if ($doBeyond)  { $steps.Add('BEYOND_COPY') | Out-Null; $steps.Add('BEYOND_INSTALL') | Out-Null }
+    if ($doOffice)  { $steps.Add('OFFICE') | Out-Null }
+    if ($doVisio)   { $steps.Add('VISIO') | Out-Null }
+    if ($doProject) { $steps.Add('PROJECT') | Out-Null }
+    if ($doPrinter) { $steps.Add('PRINTER') | Out-Null }
+    if ($doChrome)  { $steps.Add('CHROME') | Out-Null }
+    if ($steps.Count -eq 0) { Write-Host '  Nenhum app selecionado.' -ForegroundColor Yellow; Start-Sleep -Milliseconds 800; return $false }
+
+    if ($doBeyond -or $doOffice -or $doVisio -or $doProject) {
+        Write-Host ''
+        Write-Host '  --- Acesso a rede ---' -ForegroundColor Cyan
+        if (-not (Request-NetworkLoginOnce -TargetRoot $NetworkRoot -CheckPath $NetworkCheckPath)) {
+            Write-Host ('  [ERRO] Nao foi possivel acessar ' + $NetworkRoot + '. Verifique VPN/cabo/credenciais.') -ForegroundColor Red
+            Add-InstallResult 'Acesso WDS' 'FALHOU' ('Nao conectou em ' + $NetworkRoot)
+            [void](Read-Host '  Pressione Enter para continuar')
+            return $false
+        }
+    }
+
+    $totalSteps = $steps.Count; $currentStep = 0
+    $beyondLocalDir = Join-Path (Join-Path $env:USERPROFILE 'Downloads') 'Agente Beyond 0909'
+
+    try {
+        foreach ($step in $steps) {
+            $currentStep++
+            $pct = [int][Math]::Round((($currentStep - 1) / $totalSteps) * 100)
+            switch ($step) {
+                'BEYOND_COPY' {
+                    Show-InstallBanner -Percent $pct -StepLabel ('(' + $currentStep + '/' + $totalSteps + ') Copiando BeyondTrust')
+                    if (-not (Test-Path -LiteralPath $BeyondSourceDir)) {
+                        Write-InfoLog ('  [ERRO] Pasta nao encontrada: ' + $BeyondSourceDir) Red
+                        Add-InstallResult 'BeyondTrust (copia)' 'FALHOU' 'Pasta de rede nao encontrada'
+                        continue
+                    }
+                    New-Item -ItemType Directory -Path $beyondLocalDir -Force | Out-Null
+                    Write-InfoLog '  Copiando com robocopy (/MT:8)...' Cyan
+                    & robocopy.exe $BeyondSourceDir $beyondLocalDir /E /MT:8 /R:3 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null
+                    $rc = $LASTEXITCODE
+                    if ($rc -lt 8) {
+                        Write-InfoLog ('  [OK] Pasta copiada (codigo ' + $rc + ').') Green
+                        Add-InstallResult 'BeyondTrust (copia)' 'OK' 'Copiado para Downloads'
+                    } else {
+                        Write-InfoLog ('  [ERRO] Robocopy falhou (codigo ' + $rc + ').') Red
+                        Add-InstallResult 'BeyondTrust (copia)' 'FALHOU' ('Robocopy codigo ' + $rc)
+                    }
+                }
+                'BEYOND_INSTALL' {
+                    Show-InstallBanner -Percent $pct -StepLabel ('(' + $currentStep + '/' + $totalSteps + ') Instalando BeyondTrust')
+                    $msi1 = Join-Path $beyondLocalDir 'PrivilegeManagementForWindows_x64.msi'
+                    $msi2 = Join-Path $beyondLocalDir 'PrivilegeManagementConsoleAdapter_x64.msi'
+                    if (-not (Test-Path -LiteralPath $msi1) -or -not (Test-Path -LiteralPath $msi2)) {
+                        Write-InfoLog '  [ERRO] Instaladores .msi do BeyondTrust nao encontrados.' Red
+                        Add-InstallResult 'BeyondTrust' 'FALHOU' 'Arquivos .msi ausentes'
+                        continue
+                    }
+                    $btParams = Get-BeyondTrustParamsFromFile -Folder $beyondLocalDir
+                    if ($btParams.FoundFile) { Write-InfoLog ('  [OK] Parametros lidos de ' + $btParams.FoundFile) Green }
+                    else { Write-InfoLog '  [AVISO] procedimento.txt nao encontrado. Informe manualmente:' Yellow }
+                    if (-not $btParams.TenantId)        { $btParams.TenantId        = (Read-Host '  TENANTID').Trim() }
+                    if (-not $btParams.InstallationId)  { $btParams.InstallationId  = (Read-Host '  INSTALLATIONID').Trim() }
+                    if (-not $btParams.InstallationKey) { $btParams.InstallationKey = (Read-Host '  INSTALLATIONKEY').Trim() }
+                    if (-not $btParams.ServiceUri)      { $btParams.ServiceUri      = (Read-Host '  SERVICEURI').Trim() }
+                    if (-not $btParams.GroupId)         { $btParams.GroupId         = (Read-Host '  GROUPID').Trim() }
+
+                    $args1 = '/i "' + $msi1 + '" IC3MODE=' + $btParams.Ic3Mode + ' /qn /norestart /L*v "' + (Join-Path $env:TEMP 'bt_pm_install.log') + '"'
+                    $r1 = Invoke-InstallerWithRetry -Label 'BeyondTrust PM' -FilePath 'msiexec.exe' -ArgumentList $args1 -WorkingDirectory $beyondLocalDir
+                    if ($r1 -eq 'OK' -or $r1 -eq 'REBOOT') {
+                        $args2 = '/i "' + $msi2 + '" TENANTID="' + $btParams.TenantId + '" INSTALLATIONID="' + $btParams.InstallationId + '" INSTALLATIONKEY="' + $btParams.InstallationKey + '" SERVICEURI="' + $btParams.ServiceUri + '" GROUPID="' + $btParams.GroupId + '" /qn /norestart /L*v "' + (Join-Path $env:TEMP 'bt_adapter_install.log') + '"'
+                        $r2 = Invoke-InstallerWithRetry -Label 'BeyondTrust Adapter' -FilePath 'msiexec.exe' -ArgumentList $args2 -WorkingDirectory $beyondLocalDir
+                        Add-InstallResult 'BeyondTrust' $r2 ('PM: ' + $r1 + ' | Adapter: ' + $r2)
+                    } else {
+                        Add-InstallResult 'BeyondTrust' $r1 ('Falha no PM (' + $r1 + ')')
+                    }
+                }
+                'OFFICE' {
+                    Show-InstallBanner -Percent $pct -StepLabel ('(' + $currentStep + '/' + $totalSteps + ') Office 2013 Standard')
+                    $res = Invoke-OfficeProductSilent -Label 'Office 2013' -SetupExePath $OfficeSetupExe -DefaultProductId 'Standard' -HintPattern '(?i)standard'
+                    Add-InstallResult 'Office 2013 Standard' $res $res
+                }
+                'VISIO' {
+                    Show-InstallBanner -Percent $pct -StepLabel ('(' + $currentStep + '/' + $totalSteps + ') Visio Standard 2013')
+                    $res = Invoke-OfficeProductSilent -Label 'Visio 2013' -SetupExePath $VisioSetupExe -DefaultProductId 'VisStd' -HintPattern '(?i)visstd|visio'
+                    Add-InstallResult 'Visio Standard 2013' $res $res
+                }
+                'PROJECT' {
+                    Show-InstallBanner -Percent $pct -StepLabel ('(' + $currentStep + '/' + $totalSteps + ') Project Standard 2013')
+                    $res = Invoke-OfficeProductSilent -Label 'Project 2013' -SetupExePath $ProjectSetupExe -DefaultProductId 'PrjStd' -HintPattern '(?i)prjstd|project'
+                    Add-InstallResult 'Project Standard 2013' $res $res
+                }
+                'PRINTER' {
+                    Show-InstallBanner -Percent $pct -StepLabel ('(' + $currentStep + '/' + $totalSteps + ') CloudPrinter')
+                    Install-CloudPrinterAuto
+                }
+                'CHROME' {
+                    Show-InstallBanner -Percent $pct -StepLabel ('(' + $currentStep + '/' + $totalSteps + ') Google Chrome padrao')
+                    if ($null -eq (Find-ChromeExe)) {
+                        Write-InfoLog '  [AVISO] Google Chrome nao encontrado.' Yellow
+                        Add-InstallResult 'Google Chrome padrao' 'AVISO' 'Chrome nao instalado'
+                        continue
+                    }
+                    $dismOk = Set-DefaultAppAssociationsForNewUsers
+                    if (Test-ChromeIsDefault) {
+                        Write-InfoLog '  [OK] Chrome JA e navegador padrao.' Green
+                        Add-InstallResult 'Google Chrome padrao' 'OK' ($(if ($dismOk) { 'Usuario atual + novos usuarios' } else { 'Usuario atual' }))
+                    } else {
+                        $autoOk = Invoke-ClickChromeSetDefaultButton
+                        if ($autoOk) {
+                            Write-InfoLog '  [OK] Chrome definido automaticamente!' Green
+                            Add-InstallResult 'Google Chrome padrao' 'OK' ($(if ($dismOk) { 'Auto-clique + DISM' } else { 'Definido automaticamente' }))
+                        } else {
+                            Write-InfoLog '  [AVISO] Confirme clicando em "Definir padrao" na janela aberta.' Yellow
+                            Add-InstallResult 'Google Chrome padrao' 'AVISO' ($(if ($dismOk) { 'DISM OK; confirme janela' } else { 'Confirme na janela aberta' }))
+                        }
+                    }
+                }
+            }
+        }
+    } finally {
+        foreach ($sh in $script:MountedShares) { & net.exe use $sh /delete /y >$null 2>&1 }
+        $script:MountedShares.Clear()
+        $script:NetSecurePass = $null; $script:NetUser = $null
+    }
+
+    Show-InstallBanner -Percent 100 -StepLabel 'Instalacoes concluidas!'
+    Write-VtOrColor (Get-BoxTop 'Resumo das instalacoes' 74 'Border' 'White') Cyan
+    foreach ($res in $script:InstallResults) {
+        $col = if ($res.Status -in @('OK', 'REBOOT')) { 'Green' } elseif ($res.Status -in @('AVISO', 'CANCELADO')) { 'Yellow' } else { 'Red' }
+        $ln = '  [' + (ConvertTo-Ansi ($res.Status.PadRight(9)) $col -Bold) + '] ' + (Cut-Text $res.Task 24).PadRight(24) + ' ' + (Cut-Text $res.Detail 32)
+        Write-VtOrColor (Get-BoxLine $ln 74) Gray
+    }
+    Write-VtOrColor (Get-BoxBot 74) DarkGray
+    Write-Host ''
+    return $true
+}
+
+# ==============================================================================
+# 5. FLUXO PRINCIPAL (VERIFICAR -> DIVERGENCIA -> INSTALAR -> CHECKLIST -> FIM)
 # ==============================================================================
 $currentUserInfo = Request-UserInfo -AutoAcceptClipboard $true
 $currentCheck    = Compute-DeliveryCheck -UserObj $currentUserInfo
@@ -2069,6 +2612,7 @@ while ($true) {
     if ($gate -eq 'ABORT') {
         Write-Host ''
         Write-VtOrColor ('  ' + (ConvertTo-Ansi 'Processo encerrado por divergencia (nao confirmado).' 'Red')) Red
+        [void](Read-Host '  Pressione Enter para sair')
         exit 2
     } elseif ($gate -eq 'CHANGE_USER') {
         $currentUserInfo = Request-UserInfo -AutoAcceptClipboard $false
@@ -2079,15 +2623,18 @@ while ($true) {
     break
 }
 
-$openChecklistAtEnd = $false
-$statusMsg = if ($script:DivergenceOverrideNote) { 'Divergencia confirmada manualmente. Confira no Checklist Field!' } else { '' }
+$runInstall   = $false
+$runChecklist = $false
+$statusMsg    = if ($script:DivergenceOverrideNote) { 'Divergencia confirmada manualmente. Confira tudo com atencao!' } else { '' }
+
 while ($true) {
     Show-Dashboard -UserObj $currentUserInfo -CheckObj $currentCheck -StatusMessage $statusMsg
     $statusMsg = ''
-    $choice = Read-Host '  Opcao (Enter/C = Checklist Field)'
-    if ([string]::IsNullOrWhiteSpace($choice) -or $choice -match '^(?i)(c|check|checklist)$') {
-        $openChecklistAtEnd = $true
-        break
+    $choice = Read-Host '  Opcao (Enter/I = Instalar + Checklist)'
+    if ([string]::IsNullOrWhiteSpace($choice) -or $choice -match '^(?i)(i|inst|instalar)$') {
+        $runInstall = $true; $runChecklist = $true; break
+    } elseif ($choice -match '^(?i)(c|check|checklist)$') {
+        $runChecklist = $true; break
     } elseif ($choice -match '^(?i)(x|q|n|sair)$') {
         break
     } elseif ($choice -match '^(?i)(l|log|ver)$') {
@@ -2095,7 +2642,7 @@ while ($true) {
     } elseif ($choice -match '^(?i)(s|sim|y|salvar)$') {
         $statusMsg = Save-ReportTxt
     } elseif ($choice -match '^(?i)(u|usr|usuario|trocar)$') {
-        $abortFromSwitch = $false
+        $abortSwitch = $false
         while ($true) {
             $currentUserInfo = Request-UserInfo -AutoAcceptClipboard $false
             $currentCheck    = Compute-DeliveryCheck -UserObj $currentUserInfo
@@ -2103,48 +2650,70 @@ while ($true) {
             $script:ChecklistResults.Clear()
             Build-ReportLines -UserObj $currentUserInfo -CheckObj $currentCheck
             $gate2 = Confirm-DivergenceIfNeeded -UserObj $currentUserInfo -CheckObj $currentCheck
-            if ($gate2 -eq 'ABORT') {
-                $abortFromSwitch = $true
-                break
-            } elseif ($gate2 -eq 'CHANGE_USER') {
-                continue
-            }
+            if ($gate2 -eq 'ABORT') { $abortSwitch = $true; break }
+            elseif ($gate2 -eq 'CHANGE_USER') { continue }
             break
         }
-        if ($abortFromSwitch) {
+        if ($abortSwitch) {
             Write-Host ''
             Write-VtOrColor ('  ' + (ConvertTo-Ansi 'Processo encerrado por divergencia (nao confirmado).' 'Red')) Red
+            [void](Read-Host '  Pressione Enter para sair')
             exit 2
         } elseif ($script:DivergenceOverrideNote) {
-            $statusMsg = 'Divergencia confirmada manualmente. Confira no Checklist Field!'
+            $statusMsg = 'Divergencia confirmada manualmente!'
         }
     } else {
-        $statusMsg = 'Opcao invalida. Use L, S, U, C/Enter (Checklist) ou Q (Sair).'
+        $statusMsg = 'Opcao invalida. Use Enter/I, C, L, S, U ou Q.'
     }
 }
 
-if ($openChecklistAtEnd) {
+if ($runInstall) {
+    [void](Invoke-SetupWizard -UserObj $currentUserInfo)
+    Build-ReportLines -UserObj $currentUserInfo -CheckObj $currentCheck
+    if ($runChecklist) {
+        $goChk = (Read-Host '  Pressione ENTER para abrir o Checklist Humano (Field) ou [P] para pular').Trim()
+        if ($goChk -match '^(?i)p') { $runChecklist = $false }
+    }
+}
+
+if ($runChecklist) {
     $doneItems = @(Show-FieldChecklistWindow -UserObj $currentUserInfo -CheckObj $currentCheck)
     $okCount = @($doneItems | Where-Object { $_.Checked }).Count
     try { Clear-Host } catch {}
     Write-Host ''
-    Write-GradientLine -Text ('  ' + $script:G_STAR + ' BATFASTDB4  -  Verificacao Finalizada') -FallbackColor Cyan -Bold
+    Write-GradientLine -Text ('  ' + $script:G_STAR + ' BATFASTDB4  -  Processo Finalizado') -FallbackColor Cyan -Bold
     Write-Host ''
-    Write-VtOrColor (Get-BoxTop 'Resumo da verificacao humana (Field)' 74 'Border' 'White') Cyan
-    Write-VtOrColor (Get-BoxLine ('  Checklist marcado : ' + $okCount + ' / ' + $doneItems.Count + ' itens') 74) Gray
-    if ($script:DivergenceOverrideNote) {
-        Write-VtOrColor (Get-BoxLine ('  Divergencia       : ' + (ConvertTo-Ansi 'CONFIRMADA MANUALMENTE' 'Yellow' -Bold)) 74) Yellow
-    } else {
-        Write-VtOrColor (Get-BoxLine ('  Veredito          : ' + $currentCheck.Status) 74) Green
-    }
+    Write-VtOrColor (Get-BoxTop 'Resumo final do atendimento' 74 'Border' 'White') Cyan
     Write-VtOrColor (Get-BoxLine ('  Host / Serial     : ' + $hostname + '  |  ' + $serial) 74) Gray
+    Write-VtOrColor (Get-BoxLine ('  Veredito          : ' + $(if ($script:DivergenceOverrideNote) { 'DIVERGENCIA CONFIRMADA MANUALMENTE' } else { $currentCheck.Status })) 74) White
+    if ($script:InstallResults.Count -gt 0) {
+        $instOk = @($script:InstallResults | Where-Object { $_.Status -in @('OK','REBOOT') }).Count
+        Write-VtOrColor (Get-BoxLine ('  Instalacoes       : ' + $instOk + ' / ' + $script:InstallResults.Count + ' concluidas') 74) Gray
+    }
+    if ($doneItems.Count -gt 0) {
+        Write-VtOrColor (Get-BoxLine ('  Checklist Field   : ' + $okCount + ' / ' + $doneItems.Count + ' apps verificados') 74) Gray
+    } else {
+        Write-VtOrColor (Get-BoxLine '  Checklist Field   : nenhum app executado para instalar' 74) Gray
+    }
     Write-VtOrColor (Get-BoxBot 74) DarkGray
     Write-Host ''
-    $saveEnd = (Read-Host '  Deseja salvar o relatorio completo (.txt com checklist) no Desktop? [S/N]').Trim()
+}
+
+if ($runInstall -or $runChecklist) {
+    $saveEnd = (Read-Host '  Salvar relatorio completo (.txt) na Area de Trabalho? [S/N]').Trim()
     if ($saveEnd -match '^(?i)(s|sim|y|yes)$') {
-        $endMsg = Save-ReportTxt
-        Write-VtOrColor ('  ' + (ConvertTo-Ansi $endMsg 'Green')) Green
-        Start-Sleep -Milliseconds 1200
+        Write-VtOrColor ('  ' + (ConvertTo-Ansi (Save-ReportTxt) 'Green')) Green
+    }
+    if ($script:NeedsReboot) {
+        Write-Host ''
+        Write-Host '  [INFO] Alguns instaladores solicitaram reinicializacao para concluir.' -ForegroundColor Yellow
+    }
+    Write-Host ''
+    if (Read-YesNo 'Deseja reiniciar o computador agora?' $script:NeedsReboot) {
+        Write-Host '  Reiniciando em 15 segundos... (para cancelar: shutdown /a)' -ForegroundColor Yellow
+        & shutdown.exe /r /t 15 /c 'Reiniciando para aplicar configuracoes do Refresh TOTVS.'
+    } else {
+        [void](Read-Host '  Pressione Enter para sair')
     }
 }
 

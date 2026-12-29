@@ -36,12 +36,12 @@ const SCRIPTS: ScriptItem[] = [
   },
   {
     id: 'configurar',
-    title: 'Verificador completo (Planilha + Dashboard)',
+    title: 'Configurar máquina (Tudo em um)',
     fileName: 'configurar-maquina.bat',
     href: '/configurar-maquina.bat',
     shortPath: '/config',
     description:
-      'Painel visual sem rolar o log. Lê a planilha via Ctrl+C, compara Cloud/Normal e serial da BIOS; em divergência, exibe tudo e pede confirmação (CONFIRMAR). No final, abre um checklist humano flutuante que vai abrindo 1 por 1 Apps, Configurações, Update, Inicialização e Drivers para o Field validar.',
+      'Script completo (Admin): lê ou deixa colar a linha da planilha direto na abertura, trava divergências (CONFIRMAR), instala silenciosamente BeyondTrust, Office/Visio/Project 2013, CloudPrinter e Chrome padrão e abre no final o Checklist somente dos apps executados (abrir 1 a 1 no Local ou em Apps Instalados).',
     buttonClass: 'bg-emerald-700 hover:bg-emerald-800 text-white',
   },
 ];
@@ -165,7 +165,7 @@ export default function App() {
         </ErrorBoundary>
 
         <footer className="text-center text-xs text-slate-500 leading-relaxed pt-2">
-          Arquivos somente leitura (não alteram configurações do Windows). Se aparecer alerta do SmartScreen ao baixar, clique em <strong>Mais informações → Executar assim mesmo</strong>.
+          <strong>verificar-maquina.bat</strong> e <strong>extrair-apps.bat</strong> são somente leitura; <strong>configurar-maquina.bat</strong> solicita Administrador para instalar e configurar os apps. Se aparecer alerta do SmartScreen, clique em <strong>Mais informações → Executar assim mesmo</strong>.
         </footer>
       </div>
     </div>
